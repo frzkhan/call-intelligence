@@ -1,0 +1,304 @@
+import { useEffect, useState } from "react";
+import { Navigate, NavLink, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { FolderOpen, Plug, Plus, RefreshCw } from "lucide-react";
+import { api, type ProcessingSettings, type Source } from "../api";
+import { ErrorText, PageHeader } from "../components";
+import { dateTime } from "../format";
+import ScorecardsTab from "./Scorecards";
+
+const TABS = [
+  { id: "sources", label: "Audio sources" },
+  { id: "processing", label: "Processing" },
+  { id: "scorecards", label: "Scorecards" },
+  { id: "system", label: "System" },
+] as const;
+
+export default function SettingsPage() {
+  const { tab } = useParams();
+  if (!TABS.some((t) => t.id === tab)) return <Navigate to="/settings/sources" replace />;
+  return (
+    <div className="page settings">
+      <PageHeader title="Settings" description="Where recordings come from, how they're processed, and how calls are scored." />
+      <nav className="tabs" role="tablist" aria-label="Settings sections">
+        {TABS.map((t) => (
+          <NavLink key={t.id} to={`/settings/${t.id}`} role="tab" aria-selected={tab === t.id} className={({ isActive }) => (isActive ? "active" : "")}>
+            {t.label}
+          </NavLink>
+        ))}
+      </nav>
+      {tab === "sources" && <SourcesSection />}
+      {tab === "processing" && <ProcessingSection />}
+      {tab === "scorecards" && <ScorecardsTab />}
+      {tab === "system" && <SystemSection />}
+    </div>
+  );
+}
+
+// --- Audio sources ------------------------------------------------------------------------------
+
+function SourcesSection() {
+  const qc = useQueryClient();
+  const sources = useQuery({ queryKey: ["sources"], queryFn: api.sources, refetchInterval: 10000 });
+  const refresh = () => qc.invalidateQueries({ queryKey: ["sources"] });
+  const [adding, setAdding] = useState(false);
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>Audio sources</h2>
+          <p>Folders and systems recordings are imported from. Files can also be uploaded by hand on the Calls page.</p>
+        </div>
+        {!adding && <button onClick={() => setAdding(true)}><Plus size={15} /> Add source</button>}
+      </div>
+      <div className="card-body">
+        {adding && <AddSource onDone={() => { setAdding(false); refresh(); }} />}
+        <ErrorText error={sources.error} />
+        {sources.data?.length === 0 && !adding && (
+          <div className="empty-state">
+            <FolderOpen size={28} />
+            <strong>No sources connected</strong>
+            <span>Connect a folder your phone system saves recordings to, and new calls are imported automatically.</span>
+          </div>
+        )}
+        <ul className="sources">
+          {sources.data?.map((s) => <SourceRow key={s.id} source={s} onChange={refresh} />)}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+function AddSource({ onDone }: { onDone: () => void }) {
+  const types = useQuery({ queryKey: ["source-types"], queryFn: api.sourceTypes });
+  const [type, setType] = useState("local_folder");
+  const [name, setName] = useState("Recordings folder");
+  const [path, setPath] = useState("");
+  const [recursive, setRecursive] = useState(true);
+  const [poll, setPoll] = useState(15);
+  const create = useMutation({
+    mutationFn: () => api.createSource({ type, name, config: { path, recursive, poll_seconds: poll } }),
+    onSuccess: onDone,
+  });
+
+  return (
+    <form className="add-source" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+      <div className="source-types">
+        {types.data?.map((t) => (
+          <label key={t.type} className={`type-card ${type === t.type ? "selected" : ""}`}>
+            <input type="radio" name="type" value={t.type} checked={type === t.type} onChange={() => setType(t.type)} />
+            <strong>{t.label}</strong>
+            <span className="muted small">{t.description}</span>
+          </label>
+        ))}
+        <div className="type-card disabled" aria-disabled>
+          <strong><Plug size={14} /> PBX / call-recording API</strong>
+          <span className="muted small">Coming later: pull recordings and agent metadata from your phone system.</span>
+        </div>
+      </div>
+      <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+      <label>
+        Folder path
+        <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="e.g. D:\Recordings or /Users/me/Recordings" required />
+        <span className="hint">Files are copied in. Nothing in this folder is moved or deleted.</span>
+      </label>
+      <div className="row">
+        <label className="check"><input type="checkbox" checked={recursive} onChange={(e) => setRecursive(e.target.checked)} /> Include subfolders</label>
+        <label className="inline">Check every <input type="number" min={5} max={3600} value={poll} onChange={(e) => setPoll(Number(e.target.value))} /> seconds</label>
+      </div>
+      <ErrorText error={create.error} />
+      <div className="row">
+        <button type="submit" disabled={create.isPending}>Connect folder</button>
+        <button type="button" className="quiet" onClick={onDone}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+function SourceRow({ source: s, onChange }: { source: Source; onChange: () => void }) {
+  const qc = useQueryClient();
+  const toggle = useMutation({ mutationFn: () => api.updateSource(s.id, { enabled: !s.enabled }), onSuccess: onChange });
+  const del = useMutation({ mutationFn: () => api.deleteSource(s.id), onSuccess: onChange });
+  const scan = useMutation({
+    mutationFn: () => api.scanSource(s.id),
+    onSuccess: () => { onChange(); qc.invalidateQueries({ queryKey: ["calls"] }); },
+  });
+  const it = s.items;
+  return (
+    <li className="source">
+      <div className="source-main">
+        <div>
+          <strong>{s.name}</strong> <span className={`badge ${s.enabled ? "ok" : "muted"}`}>{s.enabled ? "Watching" : "Paused"}</span>
+          <div className="muted small mono">{String(s.config.path)}{s.config.recursive ? " (incl. subfolders)" : ""}</div>
+          <div className="muted small">
+            Last checked {dateTime(s.last_scan_at)} · {it.imported ?? 0} imported
+            {it.duplicate ? ` · ${it.duplicate} duplicates skipped` : ""}
+            {it.waiting ? ` · ${it.waiting} waiting for copy to finish` : ""}
+            {it.error ? ` · ${it.error} rejected` : ""}
+          </div>
+          {s.last_error && <div className="error-text small">{s.last_error}</div>}
+          {scan.data && <div className="small">Scan: {scan.data.scan.seen} files seen, {scan.data.scan.imported} new imported.</div>}
+        </div>
+        <div className="row">
+          <button className="quiet" onClick={() => scan.mutate()} disabled={scan.isPending}><RefreshCw size={14} className={scan.isPending ? "spin" : ""} /> {scan.isPending ? "Scanning…" : "Scan now"}</button>
+          <button className="quiet" onClick={() => toggle.mutate()}>{s.enabled ? "Pause" : "Resume"}</button>
+          <button className="quiet danger" onClick={() => { if (confirm(`Disconnect "${s.name}"? Calls already imported are kept.`)) del.mutate(); }}>Remove</button>
+        </div>
+      </div>
+      <ErrorText error={scan.error || toggle.error || del.error} />
+    </li>
+  );
+}
+
+// --- Processing settings ------------------------------------------------------------------------
+
+const LANGUAGES = [
+  { v: "ur", l: "Urdu (incl. Urdu–English mixing)" },
+  { v: "en", l: "English" },
+  { v: "auto", l: "Detect automatically (not recommended for Urdu)" },
+];
+const MODELS = ["large-v3-turbo", "large-v3", "medium", "small"];
+
+function ProcessingSection() {
+  const qc = useQueryClient();
+  const saved = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const [s, setS] = useState<ProcessingSettings | null>(null);
+  useEffect(() => { if (saved.data) setS(saved.data); }, [saved.data]);
+  const save = useMutation({
+    mutationFn: api.saveSettings,
+    onSuccess: (d) => { qc.setQueryData(["settings"], d); qc.invalidateQueries({ queryKey: ["system"] }); },
+  });
+  if (!s) return <section className="card"><div className="card-body"><ErrorText error={saved.error} /></div></section>;
+
+  const asr = (patch: Partial<ProcessingSettings["asr"]>) => setS({ ...s, asr: { ...s.asr, ...patch } });
+  const dia = (patch: Partial<ProcessingSettings["diarization"]>) => setS({ ...s, diarization: { ...s.diarization, ...patch } });
+  const ana = (patch: Partial<ProcessingSettings["analysis"]>) => setS({ ...s, analysis: { ...s.analysis, ...patch } });
+  const num = (v: string) => (v === "" ? null : Number(v));
+  const dirty = JSON.stringify(s) !== JSON.stringify(saved.data);
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>Processing</h2>
+          <p>Applies to calls processed from now on. Use “Reprocess” on a call to run it again with new settings.</p>
+        </div>
+      </div>
+      <form className="card-body form-stack" onSubmit={(e) => { e.preventDefault(); save.mutate(s); }}>
+        <fieldset>
+          <legend>Transcription</legend>
+          <div className="grid2">
+            <label>Language
+              <select value={s.asr.language} onChange={(e) => asr({ language: e.target.value })}>
+                {LANGUAGES.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
+              </select>
+              {s.asr.language === "auto" && <span className="hint warn">In testing, automatic detection wrote most Urdu calls in Hindi script. Choose Urdu for Urdu calls.</span>}
+            </label>
+            <label>Model
+              <select value={s.asr.model} onChange={(e) => asr({ model: e.target.value })}>
+                {MODELS.map((m) => <option key={m} value={m}>{m}{m === "large-v3-turbo" ? " (recommended)" : ""}</option>)}
+              </select>
+            </label>
+            <label>Engine
+              <select value={s.asr.backend} onChange={(e) => asr({ backend: e.target.value as "mlx" | "faster" })}>
+                <option value="mlx">MLX Whisper (Apple Silicon)</option>
+                <option value="faster">faster-whisper (Windows / NVIDIA / CPU)</option>
+              </select>
+            </label>
+          </div>
+          <label>Vocabulary hint <span className="muted small">(optional)</span>
+            <textarea rows={2} value={s.asr.initial_prompt ?? ""} placeholder="Product and place names the calls often mention, e.g. Jazz 4G, Charsadda Road, refund"
+              onChange={(e) => asr({ initial_prompt: e.target.value || null })} />
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>Speaker separation</legend>
+          <label className="check"><input type="checkbox" checked={s.diarization.enabled} onChange={(e) => dia({ enabled: e.target.checked })} /> Separate speakers</label>
+          <div className="grid3">
+            <label>Exact number of speakers<input type="number" min={1} max={10} placeholder="auto" value={s.diarization.num_speakers ?? ""} onChange={(e) => dia({ num_speakers: num(e.target.value) })} /></label>
+            <label>At least<input type="number" min={1} max={10} placeholder="auto" value={s.diarization.min_speakers ?? ""} onChange={(e) => dia({ min_speakers: num(e.target.value) })} /></label>
+            <label>At most<input type="number" min={1} max={10} placeholder="auto" value={s.diarization.max_speakers ?? ""} onChange={(e) => dia({ max_speakers: num(e.target.value) })} /></label>
+          </div>
+          <span className="hint">Leave blank to detect. Setting “exact” to 2 helps when every call is one agent and one customer.</span>
+        </fieldset>
+        <AnalysisFields a={s.analysis} set={ana} />
+        <ErrorText error={save.error} />
+        <div className="form-actions">
+          {save.isSuccess && !dirty && <span className="muted small">Saved</span>}
+          {dirty && <button type="button" className="quiet" onClick={() => setS(saved.data!)}>Discard changes</button>}
+          <button type="submit" disabled={!dirty || save.isPending}>Save changes</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function AnalysisFields({ a, set }: { a: ProcessingSettings["analysis"]; set: (p: Partial<ProcessingSettings["analysis"]>) => void }) {
+  const status = useQuery({
+    queryKey: ["analysis-models", a.base_url],
+    queryFn: () => api.analysisModels(a.base_url),
+    enabled: /^https?:\/\/.+/.test(a.base_url),
+    retry: false,
+  });
+  const models = status.data?.available ?? [];
+  const options = models.includes(a.model) || !a.model ? models : [a.model, ...models];
+  return (
+    <fieldset>
+      <legend>Conversation analysis</legend>
+      <label className="check"><input type="checkbox" checked={a.enabled} onChange={(e) => set({ enabled: e.target.checked })} /> Analyse every call after transcription</label>
+      <span className="hint">A local language model writes the summary, customer intent, reason for calling, questions, objections and unresolved issues. It runs in Ollama on this computer or your office network, never in the cloud.</span>
+      <div className="grid2">
+        <label>Ollama address
+          <input value={a.base_url} onChange={(e) => set({ base_url: e.target.value })} placeholder="http://127.0.0.1:11434" />
+          {status.data && !status.data.reachable && <span className="hint warn">Ollama isn't answering at this address. Start Ollama, or check the address.</span>}
+          {status.error && <span className="hint warn">{(status.error as Error).message}</span>}
+        </label>
+        <label>Model
+          <select value={a.model} onChange={(e) => set({ model: e.target.value })}>
+            {options.map((m) => <option key={m} value={m}>{m}{status.data?.reachable && !models.includes(m) ? " (not installed)" : ""}</option>)}
+          </select>
+          <span className="hint">Models installed in Ollama. A Qwen instruct model of 7–8B works well. Install others with <code>ollama pull</code>.</span>
+        </label>
+        <label>Write the analysis in
+          <select value={a.output_language} onChange={(e) => set({ output_language: e.target.value as "en" | "ur" })}>
+            <option value="en">English</option>
+            <option value="ur">Urdu</option>
+          </select>
+        </label>
+        <label>Max context (tokens)
+          <input type="number" min={8192} max={262144} step={4096} value={a.max_context} onChange={(e) => set({ max_context: Number(e.target.value) })} />
+          <span className="hint">Longer calls need more memory. 32,768 fits about 30 minutes of Urdu speech; longer calls are refused rather than cut short.</span>
+        </label>
+      </div>
+    </fieldset>
+  );
+}
+
+function SystemSection() {
+  const sys = useQuery({ queryKey: ["system"], queryFn: api.system });
+  const d = sys.data;
+  if (!d) return null;
+  return (
+    <section className="card">
+      <div className="card-head"><div><h2>System</h2><p>Models and services this installation uses. Nothing here sends call data off this computer.</p></div></div>
+      <dl className="kv card-body">
+        <dt>Processing</dt><dd>{d.offline_processing ? "Fully offline: models load from this computer only" : "Model downloads allowed"}</dd>
+        <dt>Worker</dt><dd>{d.worker.running ? `Running (pid ${d.worker.pid})` : d.worker.managed ? "Not running" : "Not managed by this server"}</dd>
+        {Object.entries(d.models).map(([k, m]) => (
+          <div key={k} className="kv-row"><dt>{k === "asr" ? "Speech model" : "Speaker model"}</dt>
+            <dd className="mono small">{m.repo} {m.cached ? <span className="badge ok">installed</span> : <span className="badge bad">not downloaded</span>}</dd></div>
+        ))}
+        <dt>Analysis model</dt>
+        <dd className="mono small">
+          {d.analysis.model}{" "}
+          {!d.analysis.enabled ? <span className="badge muted">off</span>
+            : !d.analysis.reachable ? <span className="badge bad">Ollama not running</span>
+            : d.analysis.installed ? <span className="badge ok">installed</span> : <span className="badge bad">not installed</span>}
+        </dd>
+        <dt>Data folder</dt><dd className="mono small">{d.data_dir}</dd>
+        <dt>Version</dt><dd>{d.version}</dd>
+      </dl>
+    </section>
+  );
+}

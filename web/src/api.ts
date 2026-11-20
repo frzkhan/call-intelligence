@@ -1,0 +1,291 @@
+export type JobStatus =
+  | "queued" | "validating" | "preparing_audio" | "transcribing" | "diarizing" | "aligning" | "analyzing" | "evaluating"
+  | "completed" | "failed" | "cancelled";
+
+export type Role = "agent" | "customer" | "other" | "unknown";
+
+export interface Job {
+  id: number;
+  call_id: number;
+  kind: "transcribe" | "analyze" | "evaluate";
+  source_job_id: number | null;
+  scorecard_version_id: number | null;
+  reason: string;
+  status: JobStatus;
+  progress: number | null;
+  attempts: number;
+  error: string | null;
+  cancel_requested: boolean;
+  stage_log: { stage: string; started_at?: string; ended_at?: string | null; at?: string; note?: string }[];
+  config: { asr: Record<string, unknown>; diarization: Record<string, unknown>; analysis?: Record<string, unknown> };
+  result_meta: Record<string, number | string> | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface CallSummary {
+  id: number;
+  original_filename: string;
+  file_size: number;
+  duration_s: number | null;
+  sample_rate: number | null;
+  channels: number | null;
+  codec: string | null;
+  imported_at: string;
+  import_method: string;
+  external_call_id: string | null;
+  agent_ref: string | null;
+  team_ref: string | null;
+  direction: string | null;
+  status: JobStatus | "not_processed";
+  current_job_id: number | null;
+  latest_job: Job | null;
+  speaker_count: number;
+  roles_assigned: boolean;
+  roles_state: "none" | "partial" | "suggested" | "confirmed";
+  analysis_job: Job | null;
+  intent: string | null;
+  resolution_status: Resolution | null;
+  qa_summary?: { scorecard_id: number; name: string; pct: number | null }[];
+}
+
+export type QaStatus = "pass" | "partial" | "fail" | "not_applicable" | "uncertain";
+export interface QaScore { points: number; max: number; total_weight: number; pct: number | null; coverage_pct: number; counts: Record<QaStatus, number> }
+export interface EvalItem {
+  id: number; key: string | null; name: string; weight: number; instructions: string | null;
+  ai: { status: QaStatus; points: number | null; explanation: string | null; confidence: "high" | "medium" | "low" };
+  evidence: number[]; quote: string | null; start: number | null; end: number | null;
+  override: { status: QaStatus; score: number | null; reason: string; at: string } | null;
+  status: QaStatus; points: number | null;
+}
+export interface Evaluation {
+  id: number; job_id: number; scorecard_id: number; scorecard_name: string; version: number; version_id: number;
+  model: string; created_at: string; stale: boolean; ai_score: QaScore; score: QaScore; items: EvalItem[];
+}
+export interface QaEntry { scorecard_id: number; scorecard_name: string; archived: boolean; job: Job | null; evaluation: Evaluation | null }
+
+export interface InsightExample {
+  call_id: number; filename: string; imported_at: string; agent_ref: string | null; text: string | null;
+  start: number | null; status?: QaStatus;
+}
+export interface InsightTheme { name: string; description: string; calls: number; mentions: number; pct_of_covered: number | null; examples: InsightExample[] }
+export interface InsightRow {
+  agent?: string | null; key?: string; name?: string; evaluations?: number; judged: number;
+  counts: Record<QaStatus, number>; fail_or_partial_pct: number | null; calls: InsightExample[];
+}
+export interface InsightResult {
+  kind: "themes" | "agents" | "criteria" | "unsupported"; topic?: string; topic_label?: string;
+  headline: string; narrative: string | null; warning?: string; themes?: InsightTheme[]; rows?: InsightRow[];
+  criterion?: { key: string; name: string };
+  coverage?: Record<string, number>;
+  window?: { key: string; label: string; from: string | null; to: string; basis: string };
+}
+export interface InsightRun {
+  id: number; question: string; topic: string | null; params: { window?: string; criterion_key?: string | null; plan_note?: string };
+  status: "queued" | "running" | "completed" | "failed"; stage: string | null; error: string | null; model: string | null;
+  calls_covered: number | null; headline: string | null; created_at: string; finished_at: string | null; result?: InsightResult | null;
+}
+export interface InsightOptions {
+  presets: { question: string; topic: string; window: string }[];
+  windows: { key: string; label: string }[];
+  topics: { key: string; label: string }[];
+  criteria: { key: string; name: string; scorecards: string[] }[];
+  analysis: { transcribed: number; outdated: number; not_analysed: number };
+}
+
+export interface CriterionDef { id?: number; key?: string | null; name: string; weight: number; instructions: string | null }
+export interface Scorecard {
+  id: number; name: string; enabled: boolean; archived: boolean; version: number | null; version_id: number | null;
+  description: string | null; criteria: CriterionDef[]; total_weight: number; evaluations: number; updated_at: string;
+}
+export interface ScorecardInput { name: string; description: string | null; enabled: boolean; criteria: CriterionDef[] }
+export interface ScorecardTemplate extends ScorecardInput { id: string }
+
+export type Answered = "yes" | "no" | "partly" | "unknown";
+export type Resolution = "resolved" | "partially_resolved" | "unresolved" | "unknown" | "not_applicable";
+export interface Statement { value: string | null; basis: "explicit" | "inferred" | "unknown"; evidence: number[] }
+export interface Finding { text: string; evidence: number[] }
+
+export interface AnalysisResult {
+  summary: string | null;
+  speaker_roles: { speaker: string; role: Role; evidence: number[] }[];
+  customer_intent: Statement;
+  reason_for_contact: Statement;
+  questions: (Finding & { asked_by: string; answered: Answered })[];
+  objections: (Finding & { raised_by: string; handled: Answered })[];
+  unresolved_issues: Finding[];
+  resolution_status: Resolution;
+}
+
+export interface Analysis {
+  id: number;
+  job_id: number;
+  transcript_job_id: number;
+  model: string;
+  created_at: string;
+  stale: boolean;
+  result: AnalysisResult;
+}
+
+export interface TalkStats {
+  duration_s: number;
+  speech_s: number;
+  silence_s: number;
+  silence_pct: number;
+  longest_silence_s: number;
+  overlap_s: number | null;
+  speaker_switches: number;
+  speakers: { speaker_id: number | null; talk_s: number; share_pct: number; pct_of_call: number; turns: number; longest_turn_s: number }[];
+}
+
+export interface Speaker {
+  id: number;
+  label: string;
+  role: Role;
+  role_source: string;
+  speech_seconds: number | null;
+}
+
+export interface Segment {
+  id: number;
+  idx: number;
+  start: number;
+  end: number;
+  text: string;
+  confidence: number | null;
+  speaker_id: number | null;
+  speaker_id_original: number | null;
+  edited: boolean;
+}
+
+export interface CallDetail extends CallSummary {
+  transcript_job_id: number | null;
+  jobs: Job[];
+  speakers: Speaker[];
+  segments: Segment[];
+  analysis: Analysis | null;
+  talk_stats: TalkStats | null;
+  qa: QaEntry[];
+}
+
+export interface AnalysisSettings {
+  enabled: boolean; backend: "ollama"; base_url: string; model: string; output_language: "en" | "ur"; max_context: number; timeout_s: number;
+}
+
+export interface AnalysisStatus { enabled: boolean; base_url: string; model: string; reachable: boolean; installed: boolean; available: string[] }
+
+export interface ProcessingSettings {
+  asr: { backend: "mlx" | "faster"; model: string; language: string; initial_prompt: string | null; device: string; compute_type: string };
+  diarization: { enabled: boolean; pipeline: string; num_speakers: number | null; min_speakers: number | null; max_speakers: number | null; device: string };
+  analysis: AnalysisSettings;
+}
+
+export interface SystemStatus {
+  version: string;
+  data_dir: string;
+  offline_processing: boolean;
+  worker: { managed: boolean; running: boolean | null; pid?: number | null; restarts?: number };
+  backends: Record<string, boolean>;
+  models: Record<string, { repo: string; cached: boolean }>;
+  analysis: AnalysisStatus;
+}
+
+export interface Source {
+  id: number;
+  type: string;
+  name: string;
+  config: Record<string, unknown>;
+  enabled: boolean;
+  last_scan_at: string | null;
+  last_error: string | null;
+  items: Record<string, number>;
+}
+
+export interface SourceType {
+  type: string;
+  label: string;
+  description: string;
+}
+
+export interface UploadResult {
+  filename: string;
+  ok: boolean;
+  created: boolean;
+  call_id: number | null;
+  message: string;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, init);
+  if (!res.ok) {
+    let msg = `${res.status} ${res.statusText}`;
+    try {
+      const body = await res.json();
+      if (typeof body.detail === "string") msg = body.detail;
+      else if (Array.isArray(body.detail)) msg = body.detail.map((d: { msg: string }) => d.msg).join("; ");
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(msg);
+  }
+  return res.status === 204 ? (undefined as T) : res.json();
+}
+
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export const api = {
+  calls: (params: { status?: string; q?: string }) => {
+    const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v) as [string, string][]);
+    return request<{ total: number; items: CallSummary[] }>(`/api/calls?${qs}`);
+  },
+  call: (id: number) => request<CallDetail>(`/api/calls/${id}`),
+  upload: (files: File[]) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    return request<{ results: UploadResult[] }>("/api/calls", { method: "POST", body: fd });
+  },
+  audioUrl: (id: number) => `/api/calls/${id}/audio`,
+  setRole: (speakerId: number, role: Role) => request<Speaker>(`/api/speakers/${speakerId}`, json("PATCH", { role })),
+  setSegmentSpeaker: (segmentId: number, speakerId: number) =>
+    request<Segment>(`/api/segments/${segmentId}`, json("PATCH", { speaker_id: speakerId })),
+  retry: (jobId: number) => request<Job>(`/api/jobs/${jobId}/retry`, { method: "POST" }),
+  cancel: (jobId: number) => request<Job>(`/api/jobs/${jobId}/cancel`, { method: "POST" }),
+  reprocess: (callId: number) => request<Job>(`/api/calls/${callId}/reprocess`, { method: "POST" }),
+  evaluate: (callId: number, scorecardId: number) =>
+    request<Job>(`/api/calls/${callId}/evaluate`, json("POST", { scorecard_id: scorecardId })),
+  overrideCriterion: (itemId: number, body: { status: QaStatus | null; score?: number | null; reason?: string | null }) =>
+    request<{ score: QaScore }>(`/api/criterion-evaluations/${itemId}`, json("PATCH", body)),
+  scorecards: () => request<Scorecard[]>("/api/scorecards"),
+  scorecardTemplates: () => request<ScorecardTemplate[]>("/api/scorecard-templates"),
+  createScorecard: (s: ScorecardInput) => request<Scorecard>("/api/scorecards", json("POST", s)),
+  updateScorecard: (id: number, s: ScorecardInput) => request<Scorecard>(`/api/scorecards/${id}`, json("PUT", s)),
+  toggleScorecard: (id: number, enabled: boolean) => request<Scorecard>(`/api/scorecards/${id}`, json("PATCH", { enabled })),
+  archiveScorecard: (id: number) => request<void>(`/api/scorecards/${id}`, { method: "DELETE" }),
+  insightOptions: () => request<InsightOptions>("/api/insights/options"),
+  insights: () => request<InsightRun[]>("/api/insights"),
+  insight: (id: number) => request<InsightRun>(`/api/insights/${id}`),
+  ask: (body: { question: string; window: string; topic?: string | null; criterion_key?: string | null }) =>
+    request<InsightRun>("/api/insights", json("POST", body)),
+  deleteInsight: (id: number) => request<void>(`/api/insights/${id}`, { method: "DELETE" }),
+  refreshAnalyses: () => request<{ queued: number; skipped: number }>("/api/analysis/refresh", { method: "POST" }),
+  analyze: (callId: number) => request<Job>(`/api/calls/${callId}/analyze`, { method: "POST" }),
+  analysisModels: (baseUrl: string) =>
+    request<AnalysisStatus>(`/api/analysis/models?${new URLSearchParams({ base_url: baseUrl })}`),
+  settings: () => request<ProcessingSettings>("/api/settings"),
+  saveSettings: (s: ProcessingSettings) => request<ProcessingSettings>("/api/settings", json("PUT", s)),
+  system: () => request<SystemStatus>("/api/system"),
+  sources: () => request<Source[]>("/api/sources"),
+  sourceTypes: () => request<SourceType[]>("/api/source-types"),
+  createSource: (s: { type: string; name: string; config: Record<string, unknown>; enabled?: boolean }) =>
+    request<Source>("/api/sources", json("POST", s)),
+  updateSource: (id: number, s: Partial<Pick<Source, "name" | "config" | "enabled">>) =>
+    request<Source>(`/api/sources/${id}`, json("PATCH", s)),
+  deleteSource: (id: number) => request<void>(`/api/sources/${id}`, { method: "DELETE" }),
+  scanSource: (id: number) =>
+    request<{ scan: Record<string, number>; source: Source }>(`/api/sources/${id}/scan`, { method: "POST" }),
+};

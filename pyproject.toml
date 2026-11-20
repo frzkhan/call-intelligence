@@ -1,0 +1,47 @@
+[project]
+name = "callintel"
+version = "0.1.0"
+description = "Local-first call intelligence: transcribe, diarize and review customer calls on your own machine."
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "python-multipart>=0.0.9",
+  "sqlalchemy>=2.0",
+  "alembic>=1.13",
+  "numpy>=1.26",
+  "soundfile>=0.12",
+]
+
+[project.optional-dependencies]
+# Speech models. mlx-whisper is Apple-Silicon only (dev Macs); faster-whisper is the Windows/Linux engine.
+ai = [
+  "torch>=2.4",
+  "pyannote.audio>=4",
+  "faster-whisper>=1.1",
+  "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.6"]
+
+[project.scripts]
+callintel = "callintel.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["callintel*"]
+
+[tool.setuptools.package-data]
+callintel = ["migrations/*.mako", "migrations/*.py", "migrations/versions/*.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 130
+extend-exclude = ["callintel/migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

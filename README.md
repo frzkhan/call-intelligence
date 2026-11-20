@@ -1,0 +1,101 @@
+# Call Intelligence (local-first)
+
+Import customer-call recordings, transcribe them (Urdu, English, mixed), separate the speakers,
+and review them with click-to-seek playback. Everything runs and is stored on this computer;
+processing never contacts the internet. Product brief: `local_first_call_intelligence_mvp.md`.
+
+**Status:** import (upload and watched folder), queue, transcription, diarization, alignment,
+transcript review with click-to-seek, speaker roles, and conversation analysis by a local LLM
+(summary, customer intent, reason for calling, questions, objections, unresolved issues, outcome)
+with clickable evidence, plus talk-time distribution, and QA scorecards (your own weighted
+criteria, scored per call by the local LLM with evidence, confidence, "not applicable", and
+manager overrides).
+Not yet built: login/roles, risk flags, dashboards, scorecard targeting by team/call type, CSV export.
+
+## Run it
+
+Needs Python 3.11, `uv`, `pnpm` and FFmpeg on PATH.
+
+```bash
+uv venv -p 3.11 .venv
+uv pip install -p .venv/bin/python -e ".[ai,dev]"
+pnpm -C web install && pnpm -C web build
+.venv/bin/python -m callintel serve        # http://127.0.0.1:8600
+```
+
+`serve` applies database migrations, starts the API and dashboard, starts the processing worker
+(restarting it if it crashes), and polls the configured audio sources.
+
+For UI development, run `pnpm -C web dev` (http://localhost:5173). Vite proxies `/api` to `:8600`.
+
+### Models (one-time, admin)
+
+Processing runs with `HF_HUB_OFFLINE=1`, so models must already be in the Hugging Face cache:
+
+- ASR: `mlx-community/whisper-large-v3-turbo` (Mac) or `mobiuslabsgmbh/faster-whisper-large-v3-turbo` (Windows/Linux)
+- Diarization: `pyannote/speaker-diarization-community-1` (gated: accept the terms on Hugging Face first)
+
+```bash
+CALLINTEL_ALLOW_MODEL_DOWNLOADS=1 HF_TOKEN=hf_... .venv/bin/python -m callintel worker --once
+```
+
+Conversation analysis uses [Ollama](https://ollama.com) on this computer (or a machine on the
+office network). Install a Qwen instruct model once, e.g. `ollama pull qwen3-vl:8b-instruct`
+(the default; pick another in Settings). Models are never pulled by the app.
+
+The Settings page shows whether each model is installed.
+
+## How it fits together
+
+```
+ upload ─┐                                    ┌─ worker process (long-lived, models stay loaded)
+ folder ─┼─> ingest.py ─> SQLite job queue ───┤   transcribe job: validate → prepare 16 kHz →
+ (API)  ─┘   hash dedupe,     (data/*.db)     │     transcribe → diarize → align → save
+             ffprobe check,                   │   analyze job (queued after it): local LLM via
+             original copied untouched        │     Ollama → validated JSON with line evidence
+                                              └─ raw outputs kept in data/jobs/<id>/
+ FastAPI ── REST + SSE ── React dashboard (web/)
+```
+
+- `callintel/pipeline/`: replaceable stages (`asr.py` with mlx and faster-whisper backends, `diarize.py`, `align.py`).
+  `python -m callintel.pipeline.run FILE OUTDIR` runs them without the app.
+- `callintel/sources/`: audio source connectors. To add one (PBX, call-recording API, SFTP),
+  subclass `AudioSourceConnector` (`scan()` + `open_local()`) and register it in `registry.py`.
+  Every source goes through the same `ingest_file()`.
+- `callintel/pipeline/analyze.py`: the LLM step. It cites transcript line numbers; code drops
+  anything that doesn't point at a real line. The context window is sized from the transcript and
+  a call that doesn't fit is refused (Ollama would otherwise silently drop part of it).
+  Analysis is a separate job kind, so an LLM failure never marks a good transcript as failed.
+  When nobody has set roles, its agent/customer guess is applied as a suggestion to confirm.
+- `callintel/scorecards.py` + `callintel/pipeline/evaluate.py`: QA. Scorecards are versioned (an edit
+  makes a new version; evaluations keep theirs). The model returns only a status per criterion
+  (pass / partial / fail / not_applicable / uncertain), cited lines, an explanation and a confidence.
+  Code turns statuses into points (pass = weight, partial = half, fail = 0; N/A and uncertain are left
+  out of the total), downgrades any pass/partial/fail without a real cited line to uncertain, and takes
+  quotes and timestamps from the stored transcript. Overrides sit next to the AI judgment.
+  Each enabled scorecard is one more LLM pass per call.
+- `callintel/metrics.py`: talk time, silence, overlap and turns, computed in code (never by the LLM)
+  from the current speaker assignments, so manual fixes count.
+- `callintel/jobs.py`: explicit job states. Restart-safe: interrupted jobs are requeued on start.
+  Retry uses the current settings. Reprocess makes a new job and keeps the earlier output.
+- AI output is stored per job. Manual fixes (segment speaker, roles) never overwrite the original AI values.
+  An analysis is flagged out of date if roles or line speakers change after it ran.
+- Migrations run with SQLite foreign keys off: batch-mode table rebuilds would otherwise cascade-delete data.
+
+## Configuration (environment)
+
+| variable | default |
+|---|---|
+| `CALLINTEL_DATA_DIR` | `./data` (database, audio, raw outputs) |
+| `CALLINTEL_HOST` / `CALLINTEL_PORT` | `127.0.0.1` / `8600`. Keep it on localhost until login exists. |
+| `CALLINTEL_ALLOW_MODEL_DOWNLOADS` | unset (processing fully offline) |
+
+Language, model and speaker-count settings are set in the dashboard (Settings).
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest
+```
+
+`asr-eval/` is the separate accuracy test bench (WER/CER/DER) used to choose models.
