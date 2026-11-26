@@ -49,6 +49,16 @@ QA_CREDIT = {"pass": 1.0, "partial": 0.5, "fail": 0.0}  # not_applicable / uncer
 ROLES = ("agent", "customer", "other", "unknown")
 ROLE_SOURCES = ("manual", "metadata", "channel", "heuristic", "none")
 
+# Risk flags (product brief §8). Deterministic rules run without the LLM; an LLM may add more.
+FLAG_SEVERITIES = ("low", "medium", "high")
+FLAG_STATUSES = ("open", "confirmed", "dismissed")
+FLAG_SOURCES = ("rule", "llm", "manual")
+
+# Scorecard criteria are judged by the LLM, or computed from the transcript by code.
+CRITERION_KINDS = ("llm", "rule")
+
+COACHING_STATUSES = ("open", "done", "cancelled")
+
 
 class AudioSource(Base):
     """A configured place recordings come from (local folder now; PBX/API connectors later)."""
@@ -100,6 +110,8 @@ class Call(Base):
     agent_ref: Mapped[str | None] = mapped_column(String(200))
     team_ref: Mapped[str | None] = mapped_column(String(200))
     direction: Mapped[str | None] = mapped_column(String(20))  # inbound | outbound
+    # Kept even when a retention policy would otherwise purge it (an open complaint, a legal request).
+    legal_hold: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # Job whose transcript is shown (latest completed). Latest attempt is found via jobs.
     current_job_id: Mapped[int | None] = mapped_column(
         ForeignKey("processing_jobs.id", use_alter=True, name="fk_calls_current_job", ondelete="SET NULL"))
@@ -167,6 +179,9 @@ class Speaker(Base):
     job_id: Mapped[int] = mapped_column(ForeignKey("processing_jobs.id", ondelete="CASCADE"))
     call_id: Mapped[int] = mapped_column(ForeignKey("calls.id", ondelete="CASCADE"), index=True)
     label: Mapped[str] = mapped_column(String(40))  # SPEAKER_00 ...
+    # Optional human-entered name ("Sara"). Never inferred from the audio: diarization knows voices,
+    # not people.
+    display_name: Mapped[str | None] = mapped_column(String(120))
     role: Mapped[str] = mapped_column(String(20), default="unknown")
     role_source: Mapped[str] = mapped_column(String(20), default="none")
     speech_seconds: Mapped[float | None] = mapped_column(Float)
@@ -240,6 +255,9 @@ class Scorecard(Base):
     name: Mapped[str] = mapped_column(String(200))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)  # evaluate new calls automatically
     archived: Mapped[bool] = mapped_column(Boolean, default=False)  # removed from use; evaluations kept
+    # Which calls this scorecard applies to automatically: {"teams": [...], "directions": [...]}.
+    # Empty lists mean "any". Also stops every enabled scorecard running one LLM pass on every call.
+    target: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
     current_version_id: Mapped[int | None] = mapped_column(
         ForeignKey("scorecard_versions.id", use_alter=True, name="fk_scorecards_current_version",
                    ondelete="SET NULL"))
@@ -269,6 +287,10 @@ class ScorecardCriterion(Base):
     name: Mapped[str] = mapped_column(String(200))
     weight: Mapped[int] = mapped_column(Integer)
     instructions: Mapped[str | None] = mapped_column(Text)  # what pass / partial / fail mean
+    # "llm": judged by the local model. "rule": computed in code from the transcript (disclosures,
+    # forbidden phrases, talk ratio) so compliance checks are auditable and cost no inference.
+    kind: Mapped[str] = mapped_column(String(10), default="llm", server_default="llm")
+    rule: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
 
 class CallEvaluation(Base):
@@ -309,6 +331,58 @@ class CriterionEvaluation(Base):
     override_score: Mapped[float | None] = mapped_column(Float)
     override_reason: Mapped[str | None] = mapped_column(Text)
     override_at: Mapped[datetime | None]
+
+
+class CallFlag(Base):
+    """A risk or compliance signal on one call. Flags are review suggestions, never findings."""
+
+    __tablename__ = "call_flags"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    call_id: Mapped[int] = mapped_column(ForeignKey("calls.id", ondelete="CASCADE"), index=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("processing_jobs.id", ondelete="SET NULL"), index=True)
+    type: Mapped[str] = mapped_column(String(60), index=True)  # cancellation | supervisor_request | ...
+    severity: Mapped[str] = mapped_column(String(10), default="medium")  # low | medium | high
+    explanation: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[list[int]] = mapped_column(JSON, default=list)  # 0-based transcript line indexes
+    confidence: Mapped[str] = mapped_column(String(10), default="medium")  # high | medium | low
+    source: Mapped[str] = mapped_column(String(10), default="rule")  # rule | llm | manual
+    review_status: Mapped[str] = mapped_column(String(12), default="open", index=True)  # open | confirmed | dismissed
+    review_note: Mapped[str | None] = mapped_column(Text)
+    reviewed_by: Mapped[str | None] = mapped_column(String(80))
+    reviewed_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class CoachingTask(Base):
+    """A specific thing to work on with an agent, created from a failed criterion or by hand."""
+
+    __tablename__ = "coaching_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_ref: Mapped[str] = mapped_column(String(200), index=True)
+    call_id: Mapped[int | None] = mapped_column(ForeignKey("calls.id", ondelete="SET NULL"))
+    scorecard_id: Mapped[int | None] = mapped_column(ForeignKey("scorecards.id", ondelete="SET NULL"))
+    criterion_key: Mapped[str | None] = mapped_column(String(40))
+    criterion_name: Mapped[str | None] = mapped_column(String(200))
+    note: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(12), default="open", index=True)  # open | done | cancelled
+    created_by: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    done_at: Mapped[datetime | None]
+
+
+class CallReview(Base):
+    """A second (or third) reviewer's judgment on one criterion, for calibration and agreement."""
+
+    __tablename__ = "call_reviews"
+    __table_args__ = (UniqueConstraint("criterion_evaluation_id", "reviewer_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    criterion_evaluation_id: Mapped[int] = mapped_column(
+        ForeignKey("criterion_evaluations.id", name="fk_reviews_item", ondelete="CASCADE"), index=True)
+    reviewer_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", name="fk_reviews_user", ondelete="SET NULL"))
+    reviewer: Mapped[str | None] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(20))  # pass | partial | fail | not_applicable | uncertain
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class InsightRun(Base):

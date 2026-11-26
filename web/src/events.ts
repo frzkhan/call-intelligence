@@ -11,6 +11,11 @@ export function useJobEvents() {
       const job: Job = JSON.parse((ev as MessageEvent).data);
       qc.invalidateQueries({ queryKey: ["calls"] });
       qc.invalidateQueries({ queryKey: ["call", job.call_id] });
+      // Flags and analysis refresh after a job, so the queue and reports can change too.
+      qc.invalidateQueries({ queryKey: ["review"] });
+      qc.invalidateQueries({ queryKey: ["reports"] });
+      qc.invalidateQueries({ queryKey: ["calibration"] });
+      qc.invalidateQueries({ queryKey: ["agents"] });
     });
     return () => es.close();
   }, [qc]);

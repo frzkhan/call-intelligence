@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AudioLines, ClipboardCheck, Lightbulb, Menu, PhoneCall, Settings as SettingsIcon, UserRound, Users, X } from "lucide-react";
+import { AudioLines, ClipboardCheck, Gauge, Lightbulb, Menu, PhoneCall, Search, Settings as SettingsIcon, ShieldAlert, UserRound, Users, X } from "lucide-react";
 import { api } from "./api";
 import { AuthGate, useAccess, UserMenu } from "./auth";
 import { useJobEvents } from "./events";
@@ -9,7 +9,10 @@ import AgentsPage, { AgentDetailPage } from "./pages/Agents";
 import CallsPage from "./pages/Calls";
 import CallDetailPage from "./pages/CallDetail";
 import InsightsPage from "./pages/Insights";
+import ReportsPage from "./pages/Reports";
+import ReviewPage from "./pages/Review";
 import ScorecardsPage from "./pages/Scorecards";
+import SearchPage from "./pages/Search";
 import SettingsPage from "./pages/Settings";
 
 export default function App() {
@@ -39,8 +42,11 @@ function Shell() {
             <PhoneCall size={16} /> {agent ? "My calls" : "Calls"}
           </NavLink>
           {agent && user.agent_name && <NavLink to={myReport}><UserRound size={16} /> My report</NavLink>}
+          {manage && <NavLink to="/review"><ShieldAlert size={16} /> Review</NavLink>}
           {manage && <NavLink to="/agents"><Users size={16} /> Agents</NavLink>}
+          {manage && <NavLink to="/reports"><Gauge size={16} /> Reports</NavLink>}
           {manage && <NavLink to="/insights"><Lightbulb size={16} /> Insights</NavLink>}
+          <NavLink to="/search"><Search size={16} /> Search</NavLink>
           <NavLink to="/scorecards"><ClipboardCheck size={16} /> Scorecards</NavLink>
         </nav>
         <nav className="nav nav-bottom">
@@ -65,12 +71,14 @@ function Shell() {
           <Routes>
             <Route path="/" element={<CallsPage />} />
             <Route path="/calls/:id" element={<CallDetailPage />} />
+            <Route path="/review" element={manage ? <ReviewPage /> : <Navigate to="/" replace />} />
+            <Route path="/reports" element={manage ? <ReportsPage /> : <Navigate to="/" replace />} />
+            <Route path="/search" element={<SearchPage />} />
             <Route path="/agents" element={manage ? <AgentsPage /> : <Navigate to={myReport} replace />} />
             <Route path="/agents/:name" element={<AgentDetailPage />} />
             <Route path="/insights" element={manage ? <InsightsPage /> : <Navigate to="/" replace />} />
             <Route path="/insights/:runId" element={manage ? <InsightsPage /> : <Navigate to="/" replace />} />
             <Route path="/settings" element={admin ? <Navigate to="/settings/sources" replace /> : <Navigate to="/" replace />} />
-            <Route path="/settings/scorecards" element={<Navigate to="/scorecards" replace />} />
             <Route path="/settings/:tab" element={admin ? <SettingsPage /> : <Navigate to="/" replace />} />
             <Route path="/scorecards" element={<ScorecardsPage />} />
           </Routes>

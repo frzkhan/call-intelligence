@@ -23,17 +23,29 @@ export function ErrorText({ error }: { error: unknown }) {
   );
 }
 
-export function PageHeader({ title, description, actions, eyebrow }: {
-  title: ReactNode; description?: ReactNode; actions?: ReactNode; eyebrow?: ReactNode;
+export function PageHeader({ title, description, actions }: {
+  title: ReactNode; description?: ReactNode; actions?: ReactNode;
 }) {
   return (
     <header className="page-header">
       <div className="page-header-text">
-        {eyebrow && <div className="eyebrow">{eyebrow}</div>}
         <h1>{title}</h1>
         {description && <p>{description}</p>}
       </div>
       {actions && <div className="page-header-actions">{actions}</div>}
     </header>
+  );
+}
+
+/** A headline number with a short explanation. Used on the calls, agents and reports pages. */
+export function Stat({ label, value, hint, tone }: {
+  label: string; value: string; hint?: string; tone?: string;
+}) {
+  return (
+    <div className="stat">
+      <span className="stat-label">{label}</span>
+      <span className={`stat-value ${tone ?? ""}`}>{value}</span>
+      {hint && <span className="stat-hint">{hint}</span>}
+    </div>
   );
 }

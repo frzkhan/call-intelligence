@@ -180,12 +180,13 @@ def test_new_transcript_queues_analysis_then_evaluations(db, tone):
     assert kinds == ["transcribe", "analyze", "evaluate"] and sc.current_version_id
 
 
-def test_applies_field_forces_not_applicable_or_uncertain():
+def test_unknown_fields_are_ignored():
+    # The old "applies" experiment is gone: an extra field must not silently change a judgment.
     raw = {"criteria": [
         {"id": "C1", "applies": "cannot_tell", "status": "fail", "explanation": "x", "evidence_lines": [5], "confidence": "high"},
         {"id": "C2", "applies": "no", "status": "pass", "explanation": "x", "evidence_lines": [2], "confidence": "high"},
         {"id": "C3", "applies": "yes", "status": "pass", "explanation": "x", "evidence_lines": [5], "confidence": "high"},
     ]}
     a, b, c = validate(raw, CRIT, n_lines=5)
-    assert (a["status"], a["confidence"]) == ("uncertain", "low")
-    assert b["status"] == "not_applicable" and c["status"] == "pass"
+    assert (a["status"], a["confidence"]) == ("fail", "high")
+    assert b["status"] == "pass" and c["status"] == "pass"

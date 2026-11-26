@@ -2,19 +2,20 @@ from __future__ import annotations
 
 import shutil
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
-from sqlalchemy import func, select
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from callintel import auth, config, jobs, scorecards
 from callintel import models as m
 from callintel.api.qa import latest_evaluations, qa_for_call
-from callintel.api.serialize import analysis_dict, call_summary, job_dict, roles_state, segment_dict, speaker_dict
+from callintel.api.serialize import analysis_dict, call_summary, flag_dict, job_dict, roles_state, segment_dict, speaker_dict
 from callintel.auth import AnyUser, Manager
 from callintel.db import get_db
 from callintel.ingest import IngestError, ingest_file
@@ -23,12 +24,14 @@ from callintel.models import (
     ROLES,
     Call,
     CallAnalysis,
+    CallFlag,
     ProcessingJob,
     Scorecard,
     ScorecardVersion,
     Speaker,
     SpeakerTurn,
     TranscriptSegment,
+    TranscriptWord,
     utcnow,
 )
 from callintel.pipeline.analyze import basis_fingerprint
@@ -87,38 +90,105 @@ def _auto_scoring(db: Session, scorecard_ids: set[int]) -> dict[int, bool]:
         select(Scorecard.id, Scorecard.enabled, Scorecard.archived).where(Scorecard.id.in_(scorecard_ids))).all()}
 
 
+def _flags_by_call(db: Session, call_ids: list[int]) -> dict[int, list[CallFlag]]:
+    out: dict[int, list[CallFlag]] = {}
+    if call_ids:
+        for f in db.scalars(select(CallFlag).where(CallFlag.call_id.in_(call_ids))
+                            .order_by(CallFlag.id)):
+            out.setdefault(f.call_id, []).append(f)
+    return out
+
+
+def _parse_day(v: str | None, end: bool = False) -> datetime | None:
+    if not v:
+        return None
+    try:
+        d = datetime.fromisoformat(v)
+    except ValueError:
+        return None
+    if end and len(v) <= 10:
+        d = d.replace(hour=23, minute=59, second=59)
+    return d
+
+
 @router.get("/calls")
-def list_calls(db: DB, user: AnyUser, status: str | None = None, q: str | None = None, limit: int = 200,
-               offset: int = 0):
+def list_calls(db: DB, user: AnyUser, status: str | None = None, q: str | None = None,
+               agent: str | None = None, team: str | None = None, direction: str | None = None,
+               date_from: str | None = None, date_to: str | None = None,
+               min_score: float | None = None, max_score: float | None = None,
+               flag: str | None = None, needs_review: bool = False, sort: str = "newest",
+               limit: int = 200, offset: int = 0):
     stmt = select(Call).options(selectinload(Call.jobs)).order_by(Call.imported_at.desc(), Call.id.desc())
     stmt = auth.scope_calls(stmt, user)
     if q:
         like = f"%{q}%"
         stmt = stmt.where(Call.original_filename.ilike(like) | Call.external_call_id.ilike(like)
                           | Call.agent_ref.ilike(like))
-    if status:
-        # Status comes from each call's latest job, so this filter runs in Python.
-        calls = [c for c in db.scalars(stmt).all() if jobs.call_status(c) == status]
-        total = len(calls)
-        calls = calls[offset:offset + limit]
-    else:
-        total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
-        calls = db.scalars(stmt.limit(limit).offset(offset)).all()
+    if agent:
+        stmt = stmt.where(Call.agent_ref == agent)
+    if team:
+        stmt = stmt.where(Call.team_ref == team)
+    if direction:
+        stmt = stmt.where(Call.direction == direction)
+    start, end = _parse_day(date_from), _parse_day(date_to, end=True)
+    if start:
+        stmt = stmt.where(Call.imported_at >= start)
+    if end:
+        stmt = stmt.where(Call.imported_at <= end)
+
+    # Status, score and flags live outside the call row, so the rest is filtered in Python. Local
+    # installs hold thousands of calls, not millions; this keeps one query and one code path.
+    calls = list(db.scalars(stmt).all())
     current = [c.current_job_id for c in calls if c.current_job_id]
     spk, ana = _speakers_by_job(db, current), _latest_analyses(db, current)
     evals = latest_evaluations(db, current)
+    flags = _flags_by_call(db, [c.id for c in calls])
     version_ids = {ev.scorecard_version_id for by_sc in evals.values() for ev in by_sc.values()}
     ev_names = dict(db.execute(select(ScorecardVersion.id, ScorecardVersion.name)
                                .where(ScorecardVersion.id.in_(version_ids))).all()) if version_ids else {}
     auto = _auto_scoring(db, {sid for by_sc in evals.values() for sid in by_sc})
-    items = []
+
+    rows = []
     for c in calls:
         row = call_summary(c, spk.get(c.current_job_id), ana.get(c.current_job_id))
         row["qa_summary"] = [{"scorecard_id": sid, "name": ev_names.get(ev.scorecard_version_id, "?"),
                               "pct": scorecards.score(ev.items)["pct"], "auto": auto.get(sid, False)}
                              for sid, ev in sorted(evals.get(c.current_job_id, {}).items())]
-        items.append(row)
-    return {"total": total, "items": items}
+        fl = flags.get(c.id, [])
+        row["flags"] = [flag_dict(f) for f in fl if f.review_status == "open"]
+        row["flag_count"] = len(row["flags"])
+        row["max_severity"] = next((s for s in ("high", "medium", "low")
+                                    if any(f["severity"] == s for f in row["flags"])), None)
+        row["needs_review"] = bool(row["max_severity"] in ("high", "medium")
+                                   or row["roles_state"] in ("none", "partial"))
+        if user.role == "agent" and row.get("latest_job"):
+            row["latest_job"]["config"] = None
+            if row.get("analysis_job"):
+                row["analysis_job"]["config"] = None
+        rows.append(row)
+
+    if status:
+        rows = [r for r in rows if r["status"] == status]
+    if flag:
+        rows = [r for r in rows if any(f["severity"] == flag for f in r["flags"])]
+    if needs_review:
+        rows = [r for r in rows if r["needs_review"]]
+    if min_score is not None or max_score is not None:
+        def pct_of(r):
+            vals = [q["pct"] for q in r["qa_summary"] if q["pct"] is not None]
+            return max(vals) if vals else None
+
+        rows = [r for r in rows if pct_of(r) is not None
+                and (min_score is None or pct_of(r) >= min_score)
+                and (max_score is None or pct_of(r) <= max_score)]
+    if sort == "oldest":
+        rows.sort(key=lambda r: (r["imported_at"], r["id"]))
+    elif sort == "score":
+        rows.sort(key=lambda r: (next((q["pct"] for q in r["qa_summary"] if q["pct"] is not None), 101), r["id"]))
+    elif sort == "duration":
+        rows.sort(key=lambda r: -(r["duration_s"] or 0))
+    total = len(rows)
+    return {"total": total, "items": rows[offset:offset + limit]}
 
 
 @router.get("/calls/stats")
@@ -188,7 +258,8 @@ def upload_calls(
 
 
 @router.get("/calls/{call_id}")
-def get_call(call_id: int, db: DB, user: AnyUser, request: Request, job_id: int | None = None):
+def get_call(call_id: int, db: DB, user: AnyUser, request: Request, job_id: int | None = None,
+             words: bool = False):
     """Call with the transcript of its current job (or a specific job via ?job_id=)."""
     call = _visible_call(db, call_id, user, request)
     auth.record(db, request, "call_viewed", target=f"call:{call.id}")
@@ -211,17 +282,26 @@ def get_call(call_id: int, db: DB, user: AnyUser, request: Request, job_id: int 
         label = {s.id: s.label for s in speakers}
         basis = basis_fingerprint({s.label: s.role for s in speakers},
                                   [label.get(s.speaker_id, "UNKNOWN") for s in segments])
+    words_by_seg: dict[int, list[TranscriptWord]] = {}
+    if words and jid:
+        for w in db.scalars(select(TranscriptWord).where(TranscriptWord.job_id == jid)
+                            .order_by(TranscriptWord.segment_id, TranscriptWord.idx)):
+            words_by_seg.setdefault(w.segment_id, []).append(w)
+    flags = db.scalars(select(CallFlag).where(CallFlag.call_id == call.id).order_by(CallFlag.id)).all()
+    full_cfg = user.role != "agent"
     return {
         **call_summary(call, list(speakers) if jid == call.current_job_id else None, analysis),
+        "legal_hold": call.legal_hold,
         "transcript_job_id": jid,
         "analysis": analysis_dict(analysis, basis) if analysis else None,
-        "qa": qa_for_call(db, call, list(segments), basis) if jid == call.current_job_id else [],
+        "qa": qa_for_call(db, call, list(segments), basis, include_config=full_cfg) if jid == call.current_job_id else [],
         "talk_stats": stats,
-        "jobs": [job_dict(j) for j in reversed(call.jobs)],
+        "jobs": [job_dict(j, include_config=full_cfg) for j in reversed(call.jobs)],
         "assets": [{"kind": a.kind, "format": a.format, "sample_rate": a.sample_rate, "channels": a.channels,
                     "size": a.size} for a in call.assets],
         "speakers": [speaker_dict(s) for s in speakers],
-        "segments": [segment_dict(s) for s in segments],
+        "segments": [segment_dict(s, words_by_seg.get(s.id) if words else None) for s in segments],
+        "flags": [flag_dict(f) for f in flags],
     }
 
 
@@ -279,6 +359,8 @@ class PeoplePatch(BaseModel):
     """Who handled the call. Only the fields sent are changed; send null or "" to clear one."""
     agent_ref: str | None = None
     team_ref: str | None = None
+    direction: Literal["inbound", "outbound"] | None = None
+    legal_hold: bool | None = None
 
 
 class BulkPeople(PeoplePatch):
@@ -286,18 +368,22 @@ class BulkPeople(PeoplePatch):
 
 
 def _set_people(call: Call, body: PeoplePatch) -> None:
-    for f in ("agent_ref", "team_ref"):
+    for f in ("agent_ref", "team_ref", "direction"):
         if f in body.model_fields_set:
             setattr(call, f, _clean_name(getattr(body, f)))
+    if "legal_hold" in body.model_fields_set and body.legal_hold is not None:
+        call.legal_hold = body.legal_hold
 
 
 @router.patch("/calls/{call_id}")
 def set_call_people(call_id: int, body: PeoplePatch, db: DB, user: Manager, request: Request):
     call = _call_or_404(db, call_id)
     _set_people(call, body)
-    auth.record(db, request, "call_agent_set", target=f"call:{call.id}", agent=call.agent_ref, team=call.team_ref)
+    auth.record(db, request, "call_agent_set", target=f"call:{call.id}", agent=call.agent_ref, team=call.team_ref,
+                direction=call.direction, legal_hold=call.legal_hold)
     db.commit()
-    return {"id": call.id, "agent_ref": call.agent_ref, "team_ref": call.team_ref}
+    return {"id": call.id, "agent_ref": call.agent_ref, "team_ref": call.team_ref, "direction": call.direction,
+            "legal_hold": call.legal_hold}
 
 
 @router.post("/calls/assign")
@@ -316,7 +402,8 @@ def assign_people(body: BulkPeople, db: DB, user: Manager, request: Request):
 
 
 class SpeakerPatch(BaseModel):
-    role: Literal["agent", "customer", "other", "unknown"]
+    role: Literal["agent", "customer", "other", "unknown"] | None = None
+    display_name: str | None = Field(default=None, max_length=120)
 
 
 @router.patch("/speakers/{speaker_id}")
@@ -324,9 +411,13 @@ def set_speaker_role(speaker_id: int, body: SpeakerPatch, db: DB, user: Manager)
     s = db.get(Speaker, speaker_id)
     if not s:
         raise HTTPException(404, "Speaker not found")
-    assert body.role in ROLES
-    s.role = body.role
-    s.role_source = "manual" if body.role != "unknown" else "none"
+    if "role" in body.model_fields_set and body.role is not None:
+        assert body.role in ROLES
+        s.role = body.role
+        s.role_source = "manual" if body.role != "unknown" else "none"
+    if "display_name" in body.model_fields_set:
+        # A name typed by a reviewer. Never guessed from the voice.
+        s.display_name = (body.display_name or "").strip()[:120] or None
     db.commit()
     return speaker_dict(s)
 

@@ -1,9 +1,10 @@
 import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Users } from "lucide-react";
 import { api, type AgentCriterion, type AgentScorecard, type AgentsOverview, type TrendPoint } from "../api";
-import { ErrorText, PageHeader } from "../components";
+import { ErrorText, PageHeader, Stat } from "../components";
+import { useAccess } from "../auth";
 import { clock, dateTime, RESOLUTION_LABEL, resolutionTone, scoreTone } from "../format";
 
 const WINDOWS = [
@@ -162,11 +163,16 @@ export function AgentDetailPage() {
   const name = decodeURIComponent(useParams().name ?? "");
   const [window, setWindow] = useWindow();
   const nav = useNavigate();
+  const { agent, user } = useAccess();
   const q = useQuery({ queryKey: ["agents", "detail", name, window], queryFn: () => api.agentDetail(name, window) });
   const [pick, setPick] = useState<number | null>(null);
   const d = q.data;
   const card = d?.scorecards.find((s) => s.id === pick) ?? d?.scorecards[0];
   const resolved = d ? Object.values(d.resolution).reduce((a, b) => a + b, 0) : 0;
+  // An agent account can only open its own report (the server enforces this too).
+  if (agent && user.agent_name && name !== user.agent_name) {
+    return <Navigate to={`/agents/${encodeURIComponent(user.agent_name)}?window=${window}`} replace />;
+  }
 
   return (
     <div className="page">
@@ -180,10 +186,10 @@ export function AgentDetailPage() {
       {!d ? (!q.error && <div className="skeleton skeleton-h240" />) : (
         <>
           <div className="stat-grid">
-            <Tile label="Calls" value={String(d.calls)} hint={`${hours(d.talk_s)} on calls · avg ${clock(d.avg_call_s)}`} />
-            <Tile label="Average score" value={pct(card?.agent?.avg_pct)} tone={scoreTone(card?.agent?.avg_pct)}
+            <Stat label="Calls" value={String(d.calls)} hint={`${hours(d.talk_s)} on calls · avg ${clock(d.avg_call_s)}`} />
+            <Stat label="Average score" value={pct(card?.agent?.avg_pct)} tone={scoreTone(card?.agent?.avg_pct)}
               hint={card ? `${card.name} · ${d.compare_label} ${pct(card.peers?.avg_pct)} · ${d.scored_calls} scored` : "no calls scored"} />
-            <Tile label="Resolved" value={resolved ? pct((100 * (d.resolution.resolved ?? 0)) / resolved) : "–"}
+            <Stat label="Resolved" value={resolved ? pct((100 * (d.resolution.resolved ?? 0)) / resolved) : "–"}
               hint={resolved ? `${d.resolution.resolved ?? 0} of ${resolved} with an outcome` : "no AI summaries yet"} />
           </div>
 
@@ -211,6 +217,27 @@ export function AgentDetailPage() {
               </section>
               <CriteriaCard card={card} compare={d.compare_label} few={d.few_calls} />
             </>
+          )}
+
+          {d.coaching.length > 0 && (
+            <section className="card">
+              <div className="card-head compact">
+                <h2>Coaching focus</h2>
+                <span className="muted small">{d.coaching.length} open</span>
+              </div>
+              <ul className="coaching-list">
+                {d.coaching.map((t) => (
+                  <li key={t.id}>
+                    <div>
+                      <strong>{t.criterion_name ?? "General coaching"}</strong>
+                      {t.call_id && <> · <Link to={`/calls/${t.call_id}`}>open the call</Link></>}
+                    </div>
+                    {t.note && <p className="muted small">{t.note}</p>}
+                    <span className="muted small">Added {dateTime(t.created_at)}{t.created_by ? ` by ${t.created_by}` : ""}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
 
           <section className="card table-card">
@@ -244,15 +271,6 @@ export function AgentDetailPage() {
   );
 }
 
-function Tile({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: string }) {
-  return (
-    <div className="stat">
-      <span className="stat-label">{label}</span>
-      <span className={`stat-value ${tone ?? ""}`}>{value}</span>
-      {hint && <span className="stat-hint">{hint}</span>}
-    </div>
-  );
-}
 
 function CriteriaCard({ card, compare, few }: { card: AgentScorecard; compare: string; few: number }) {
   return (

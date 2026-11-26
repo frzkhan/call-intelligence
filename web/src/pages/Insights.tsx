@@ -19,8 +19,13 @@ export default function InsightsPage() {
   });
   const [question, setQuestion] = useState("");
   const [window, setWindow] = useState("last_90");
+  const [agent, setAgent] = useState("");
+  const [team, setTeam] = useState("");
+  const [direction, setDirection] = useState("");
+  const names = useQuery({ queryKey: ["agent-names"], queryFn: api.agentNames });
+  const filters = { agent: agent || null, team: team || null, direction: direction || null };
   const ask = useMutation({
-    mutationFn: (b: { question: string; window: string; topic?: string | null; criterion_key?: string | null }) => api.ask(b),
+    mutationFn: (b: { question: string; window: string; topic?: string | null; criterion_key?: string | null; agent?: string | null; team?: string | null; direction?: string | null }) => api.ask(b),
     onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["insights"] }); setQuestion(""); nav(`/insights/${r.id}`); },
   });
   const refresh = useMutation({ mutationFn: api.refreshAnalyses, onSuccess: () => qc.invalidateQueries({ queryKey: ["insight-options"] }) });
@@ -32,7 +37,7 @@ export default function InsightsPage() {
       <PageHeader title="Insights" description="Ask about patterns across your calls. Counts come straight from the database; the AI only groups findings into themes and names them." />
 
       <section className="card ask-card">
-        <form className="ask-form" onSubmit={(e) => { e.preventDefault(); if (question.trim()) ask.mutate({ question, window }); }}>
+        <form className="ask-form" onSubmit={(e) => { e.preventDefault(); if (question.trim()) ask.mutate({ question, window, ...filters }); }}>
           <div className="ask-row">
             <Sparkles size={18} className="ask-icon" aria-hidden />
             <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Ask a question, e.g. Why are customers cancelling?" aria-label="Question" maxLength={500} />
@@ -41,9 +46,23 @@ export default function InsightsPage() {
             </select>
             <button type="submit" disabled={!question.trim() || ask.isPending}>Ask</button>
           </div>
+          <div className="ask-filters">
+            <select value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Filter by agent">
+              <option value="">All agents</option>
+              {names.data?.agents.map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+            <select value={team} onChange={(e) => setTeam(e.target.value)} aria-label="Filter by team">
+              <option value="">All teams</option>
+              {names.data?.teams.map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+            <select value={direction} onChange={(e) => setDirection(e.target.value)} aria-label="Filter by call direction">
+              <option value="">Any direction</option><option value="inbound">Inbound</option><option value="outbound">Outbound</option>
+            </select>
+            <span className="muted small">Optional: narrow the calls before anything is counted.</span>
+          </div>
           <div className="chips" aria-label="Suggested questions">
             {opts.data?.presets.map((p) => (
-              <button type="button" key={p.question} className="chip" onClick={() => ask.mutate({ question: p.question, window: p.window })} disabled={ask.isPending}>
+              <button type="button" key={p.question} className="chip" onClick={() => ask.mutate({ question: p.question, window: p.window, ...filters })} disabled={ask.isPending}>
                 {p.question}
               </button>
             ))}
@@ -140,11 +159,12 @@ function RunView({ id, opts, onRerun }: { id: number; opts?: InsightOptions; onR
   );
 }
 
-function Refine({ run, opts, onRerun }: { run: InsightRun; opts?: InsightOptions; onRerun: (b: { question: string; window: string; topic?: string | null; criterion_key?: string | null }) => void }) {
+function Refine({ run, opts, onRerun }: { run: InsightRun; opts?: InsightOptions; onRerun: (b: { question: string; window: string; topic?: string | null; criterion_key?: string | null; agent?: string | null; team?: string | null; direction?: string | null }) => void }) {
   const [open, setOpen] = useState(false);
   const [topic, setTopic] = useState(run.topic && run.topic !== "unsupported" ? run.topic : "complaints");
   const [window, setWindow] = useState(run.params.window ?? "last_90");
   const [crit, setCrit] = useState(run.params.criterion_key ?? opts?.criteria[0]?.key ?? "");
+  const scope = [run.params.agent, run.params.team, run.params.direction].filter(Boolean).join(" · ");
   if (!open) return <button className="quiet sm" onClick={() => setOpen(true)}>Adjust <ChevronDown size={13} /></button>;
   return (
     <div className="refine">
@@ -159,7 +179,12 @@ function Refine({ run, opts, onRerun }: { run: InsightRun; opts?: InsightOptions
       <select value={window} onChange={(e) => setWindow(e.target.value)} aria-label="Time period">
         {opts?.windows.map((w) => <option key={w.key} value={w.key}>{w.label}</option>)}
       </select>
-      <button className="sm" onClick={() => onRerun({ question: run.question, window, topic, criterion_key: topic === "agent_criterion" ? crit : null })}>Run again</button>
+      {scope && <span className="muted small">Scope: {scope}</span>}
+      <button className="sm" onClick={() => onRerun({
+        question: run.question, window, topic,
+        criterion_key: topic === "agent_criterion" ? crit : null,
+        agent: run.params.agent ?? null, team: run.params.team ?? null, direction: run.params.direction ?? null,
+      })}>Run again</button>
       <button className="quiet sm" onClick={() => setOpen(false)}>Cancel</button>
     </div>
   );

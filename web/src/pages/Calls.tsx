@@ -1,29 +1,38 @@
 import { useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, CircleAlert, CircleDot, FileAudio, Search, Upload, UserPlus, X } from "lucide-react";
+import { CheckCircle2, CircleAlert, CircleDot, FileAudio, Search, ShieldAlert, SlidersHorizontal, Upload, UserPlus, X } from "lucide-react";
 import { api, type CallSummary, type People, type UploadResult } from "../api";
-import { ErrorText, PageHeader, StatusBadge } from "../components";
+import { ErrorText, PageHeader, Stat, StatusBadge } from "../components";
 import { PeopleForm } from "../people";
 import { useAccess } from "../auth";
 import { clock, dateTime, isActive, RESOLUTION_LABEL, resolutionTone, scoreTone, STAGE_LABEL } from "../format";
 
 const ACCEPT = ".wav,.mp3,.m4a,.flac";
 const ROLES_TEXT = { none: "Assign roles", partial: "Assign roles", suggested: "Confirm roles", confirmed: "Roles set" };
+const SEVERITY_TONE = { high: "bad", medium: "warn", low: "muted" } as const;
 
 export default function CallsPage() {
   const qc = useQueryClient();
   const nav = useNavigate();
   const { manage, agent } = useAccess();
-  const [status, setStatus] = useState("");
-  const [q, setQ] = useState("");
+  const [params, setParams] = useSearchParams();
   const [drag, setDrag] = useState(0);
   const [results, setResults] = useState<UploadResult[]>([]);
+  const [showFilters, setShowFilters] = useState(params.toString().length > 1);
   const input = useRef<HTMLInputElement>(null);
+  const get = (k: string) => params.get(k) ?? "";
+  const set = (k: string, v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set(k, v); else next.delete(k);
+    setParams(next, { replace: true });
+  };
+  const filters = Object.fromEntries(params.entries());
 
-  const calls = useQuery({ queryKey: ["calls", status, q], queryFn: () => api.calls({ status, q }) });
-  // Headline numbers come from the server over every call, so they don't change while searching.
+  const calls = useQuery({ queryKey: ["calls", params.toString()], queryFn: () => api.calls(filters) });
   const stats = useQuery({ queryKey: ["calls", "stats"], queryFn: api.callStats });
+  const names = useQuery({ queryKey: ["agent-names"], queryFn: api.agentNames, enabled: manage });
+  const review = useQuery({ queryKey: ["review", "last_90"], queryFn: () => api.review("last_90"), enabled: manage });
 
   const upload = useMutation({
     mutationFn: api.upload,
@@ -56,6 +65,7 @@ export default function CallsPage() {
   const st = stats.data;
   const qaMain = st?.qa.find((x) => x.auto) ?? st?.qa[0];
   const qaOthers = st?.qa.filter((x) => x !== qaMain && x.auto) ?? [];
+  const filtered = [...params.keys()].some((k) => k !== "q");
 
   return (
     <div
@@ -88,8 +98,13 @@ export default function CallsPage() {
           tone={scoreTone(qaMain?.avg_pct)}
           hint={qaMain ? `${qaMain.name}${qaMain.auto ? "" : " (manual)"} · ${qaMain.calls} ${qaMain.calls === 1 ? "call" : "calls"}${qaOthers.length ? " · " + qaOthers.map((x) => `${x.name} ${Math.round(x.avg_pct)}%`).join(" · ") : ""}` : "no calls scored yet"}
         />
-        {manage && <Stat label="Roles to confirm" value={st ? String(st.roles_to_confirm) : "–"} tone={st?.roles_to_confirm ? "warn" : undefined}
-          hint={st?.roles_to_confirm ? "say which voice is the agent" : "all set"} />}
+        {manage && (
+          <Link to="/review" className="stat stat-link">
+            <span className="stat-label">To review</span>
+            <span className={`stat-value ${review.data?.total ? "warn" : ""}`}>{review.data ? String(review.data.total) : "–"}</span>
+            <span className="stat-hint">{st?.roles_to_confirm ? `${st.roles_to_confirm} with roles to confirm` : "flags and unidentified voices"}</span>
+          </Link>
+        )}
       </div>
 
       <ErrorText error={upload.error} />
@@ -115,14 +130,18 @@ export default function CallsPage() {
         <div className="toolbar">
           <div className="search">
             <Search size={15} aria-hidden />
-            <input type="search" placeholder="Search by file name, call ID or agent" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search calls" />
+            <input type="search" placeholder="Search by file name, call ID or agent" value={get("q")} onChange={(e) => set("q", e.target.value)} aria-label="Search calls" />
           </div>
-          <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Processing status">
+          <select value={get("status")} onChange={(e) => set("status", e.target.value)} aria-label="Processing status">
             <option value="">All statuses</option>
             {["queued", "transcribing", "diarizing", "completed", "failed", "cancelled"].map((s) => (
               <option key={s} value={s}>{STAGE_LABEL[s]}</option>
             ))}
           </select>
+          <button className={`quiet sm ${showFilters || filtered ? "active-filter" : ""}`} onClick={() => setShowFilters(!showFilters)} aria-expanded={showFilters}>
+            <SlidersHorizontal size={14} /> Filters
+          </button>
+          {manage && <a className="button-like quiet sm" href={api.exportCallsUrl} download title="Every call you can see, as CSV">Export CSV</a>}
           {selected.size > 0 ? (
             <div className="bulk-bar">
               <span className="small"><strong>{selected.size}</strong> selected</span>
@@ -131,6 +150,50 @@ export default function CallsPage() {
             </div>
           ) : calls.data && <span className="muted small toolbar-count">{calls.data.total} {calls.data.total === 1 ? "call" : "calls"}</span>}
         </div>
+
+        {showFilters && (
+          <div className="filters">
+            <label className="inline small">Agent
+              <select value={get("agent")} onChange={(e) => set("agent", e.target.value)}>
+                <option value="">Any</option>
+                {names.data?.agents.map((a) => <option key={a} value={a}>{a}</option>)}
+              </select>
+            </label>
+            <label className="inline small">Team
+              <select value={get("team")} onChange={(e) => set("team", e.target.value)}>
+                <option value="">Any</option>
+                {names.data?.teams.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </label>
+            <label className="inline small">Direction
+              <select value={get("direction")} onChange={(e) => set("direction", e.target.value)}>
+                <option value="">Any</option><option value="inbound">Inbound</option><option value="outbound">Outbound</option>
+              </select>
+            </label>
+            <label className="inline small">Score
+              <select value={get("max_score")} onChange={(e) => set("max_score", e.target.value)}>
+                <option value="">Any</option><option value="50">Below 50%</option><option value="70">Below 70%</option><option value="85">Below 85%</option>
+              </select>
+            </label>
+            <label className="inline small">Flag
+              <select value={get("flag")} onChange={(e) => set("flag", e.target.value)}>
+                <option value="">Any</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+              </select>
+            </label>
+            <label className="inline small">From<input type="date" value={get("date_from")} onChange={(e) => set("date_from", e.target.value)} /></label>
+            <label className="inline small">To<input type="date" value={get("date_to")} onChange={(e) => set("date_to", e.target.value)} /></label>
+            <label className="inline small">Sort
+              <select value={get("sort")} onChange={(e) => set("sort", e.target.value)}>
+                <option value="">Newest</option><option value="oldest">Oldest</option><option value="score">Lowest score</option><option value="duration">Longest</option>
+              </select>
+            </label>
+            <label className="check small">
+              <input type="checkbox" checked={get("needs_review") === "true"} onChange={(e) => set("needs_review", e.target.checked ? "true" : "")} /> Needs review
+            </label>
+            {filtered && <button className="quiet sm" onClick={() => setParams(new URLSearchParams(), { replace: true })}>Clear filters</button>}
+          </div>
+        )}
+
         {assigning && selected.size > 0 && (
           <div className="bulk-form">
             <p className="small">Set the agent and team on {selected.size} {selected.size === 1 ? "call" : "calls"}. Leave team empty to clear it.</p>
@@ -148,6 +211,7 @@ export default function CallsPage() {
                 {!agent && <th>Agent</th>}
                 <th>Status</th>
                 <th>Reason for call</th>
+                <th>Flags</th>
                 <th className="num">Score</th>
                 <th aria-label="Actions" />
               </tr>
@@ -171,6 +235,7 @@ export default function CallsPage() {
                             #{c.id} · {clock(c.duration_s)} · {dateTime(c.imported_at)}
                             {c.external_call_id && ` · ${c.external_call_id}`}
                             {c.import_method === "source" && " · from folder"}
+                            {c.direction && ` · ${c.direction}`}
                           </div>
                           {c.speaker_count > 0 && (
                             <div className={`sub ${c.roles_state === "confirmed" ? "muted" : "needs"}`}>
@@ -188,6 +253,13 @@ export default function CallsPage() {
                     )}
                     <td className="nowrap-cell"><StatusBadge status={c.status} progress={job?.progress} /></td>
                     <td className="intent-cell"><IntentCell call={c} /></td>
+                    <td className="nowrap-cell">
+                      {c.max_severity ? (
+                        <span className={`badge ${SEVERITY_TONE[c.max_severity]}`} title={c.flags?.map((f) => f.label ?? f.type).join(" · ")}>
+                          <ShieldAlert size={12} /> {c.max_severity}{c.flag_count && c.flag_count > 1 ? ` +${c.flag_count - 1}` : ""}
+                        </span>
+                      ) : <span className="muted small">–</span>}
+                    </td>
                     <td className="num"><ScoreCell call={c} /></td>
                     <td className="actions" onClick={(e) => e.stopPropagation()}>
                       {manage && job && (c.status === "failed" || c.status === "cancelled") && (
@@ -206,7 +278,7 @@ export default function CallsPage() {
         {calls.data && calls.data.items.length === 0 && (
           <div className="empty-state">
             <FileAudio size={28} />
-            {q || status ? <><strong>No matching calls</strong><span>Try a different search or status.</span></> : agent ? (
+            {q_filtered(filters) ? <><strong>No matching calls</strong><span>Try a different search or filter.</span></> : agent ? (
               <><strong>No calls yet</strong><span>Your calls appear here once they're recorded under your name.</span></>
             ) : (
               <><strong>No calls yet</strong><span>Upload recordings, drag them onto this page, or connect a folder in Settings.</span>
@@ -219,14 +291,8 @@ export default function CallsPage() {
   );
 }
 
-function Stat({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: string }) {
-  return (
-    <div className="stat">
-      <span className="stat-label">{label}</span>
-      <span className={`stat-value ${tone ?? ""}`}>{value}</span>
-      {hint && <span className="stat-hint">{hint}</span>}
-    </div>
-  );
+function q_filtered(filters: Record<string, string>): boolean {
+  return Object.values(filters).some(Boolean);
 }
 
 function IntentCell({ call: c }: { call: CallSummary }) {

@@ -6,9 +6,10 @@ total, so a criterion that didn't arise (or can't be judged) never counts as a f
 """
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
@@ -20,22 +21,48 @@ from callintel.models import QA_CREDIT, Scorecard, ScorecardCriterion, Scorecard
 MAX_CRITERIA = 30
 
 
+class ScorecardTarget(BaseModel):
+    """Which calls a scorecard applies to automatically. Empty lists mean "any call"."""
+
+    teams: list[str] = Field(default_factory=list)
+    directions: list[str] = Field(default_factory=list)  # inbound | outbound
+
+    @field_validator("teams", "directions")
+    @classmethod
+    def _clean(cls, v: list[str]) -> list[str]:
+        return sorted({x.strip().lower() for x in v if x.strip()})
+
+
 class CriterionIn(BaseModel):
     key: str | None = None  # keep when editing so a criterion is tracked across versions
     name: str = Field(min_length=1, max_length=200)
     weight: int = Field(ge=1, le=100)
     instructions: str | None = Field(default=None, max_length=2000)
+    kind: Literal["llm", "rule"] = "llm"
+    # For rule criteria: {"type": "keyword_present", "terms": [...], "role": "agent"} etc.
+    rule: dict[str, Any] | None = None
 
     @field_validator("name", "instructions")
     @classmethod
     def _strip(cls, v: str | None) -> str | None:
         return v.strip() or None if isinstance(v, str) else v
 
+    @model_validator(mode="after")
+    def _rule_shape(self) -> CriterionIn:
+        if self.kind == "rule":
+            from callintel.rules import RULE_TYPES
+
+            if not self.rule or self.rule.get("type") not in RULE_TYPES:
+                raise ValueError("A rule criterion needs a rule type (keyword_present, keyword_absent, "
+                                 "talk_ratio_max or monologue_max)")
+        return self
+
 
 class ScorecardIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     enabled: bool = True
+    target: ScorecardTarget = Field(default_factory=ScorecardTarget)
     criteria: list[CriterionIn] = Field(min_length=1, max_length=MAX_CRITERIA)
 
     @model_validator(mode="after")
@@ -57,12 +84,16 @@ def _slug(name: str, taken: set[str]) -> str:
     return key
 
 
-def _content(name: str, description: str | None, criteria: Iterable[tuple[str, int, str | None]]) -> tuple:
-    return (name, description or None, tuple(criteria))
+def _content(name: str, description: str | None, criteria: Iterable[CriterionIn]) -> tuple:
+    return (name, description or None,
+            tuple((c.name, c.weight, c.instructions, c.kind, json.dumps(c.rule or {}, sort_keys=True))
+                  for c in criteria))
 
 
 def _version_content(v: ScorecardVersion) -> tuple:
-    return _content(v.name, v.description, ((c.name, c.weight, c.instructions) for c in v.criteria))
+    return (v.name, v.description,
+            tuple((c.name, c.weight, c.instructions, c.kind, json.dumps(c.rule or {}, sort_keys=True))
+                  for c in v.criteria))
 
 
 def _add_version(db: Session, sc: Scorecard, body: ScorecardIn, number: int,
@@ -76,7 +107,7 @@ def _add_version(db: Session, sc: Scorecard, body: ScorecardIn, number: int,
         key = c.key if c.key and c.key in known and c.key not in taken else _slug(c.name, taken | known)
         taken.add(key)
         db.add(ScorecardCriterion(version_id=v.id, key=key, position=i, name=c.name, weight=c.weight,
-                                  instructions=c.instructions))
+                                  instructions=c.instructions, kind=c.kind, rule=c.rule))
     db.flush()
     db.refresh(v)
     sc.current_version_id = v.id
@@ -84,7 +115,7 @@ def _add_version(db: Session, sc: Scorecard, body: ScorecardIn, number: int,
 
 
 def create(db: Session, body: ScorecardIn) -> Scorecard:
-    sc = Scorecard(name=body.name, enabled=body.enabled)
+    sc = Scorecard(name=body.name, enabled=body.enabled, target=body.target.model_dump())
     db.add(sc)
     db.flush()
     _add_version(db, sc, body, 1, None)
@@ -95,7 +126,8 @@ def update(db: Session, sc: Scorecard, body: ScorecardIn) -> Scorecard:
     """Versions are never edited: changed content becomes a new version. Evaluations keep theirs."""
     current = db.get(ScorecardVersion, sc.current_version_id) if sc.current_version_id else None
     sc.name, sc.enabled = body.name, body.enabled
-    new = _content(body.name, body.description, ((c.name, c.weight, c.instructions) for c in body.criteria))
+    sc.target = body.target.model_dump()
+    new = _content(body.name, body.description, body.criteria)
     if current is None or _version_content(current) != new:
         last = db.scalar(select(ScorecardVersion.version).where(ScorecardVersion.scorecard_id == sc.id)
                          .order_by(ScorecardVersion.version.desc()).limit(1)) or 0
@@ -103,11 +135,23 @@ def update(db: Session, sc: Scorecard, body: ScorecardIn) -> Scorecard:
     return sc
 
 
-def auto_versions(db: Session) -> list[int]:
-    """Scorecard versions applied automatically to newly transcribed calls."""
-    return [v for v in db.scalars(select(Scorecard.current_version_id).where(
-        Scorecard.enabled.is_(True), Scorecard.archived.is_(False), Scorecard.current_version_id.is_not(None))
-        .order_by(Scorecard.id))]
+def applies_to(target: dict[str, Any] | None, call: m.Call | None) -> bool:
+    """Does this scorecard's targeting include the call? No target or no call means "yes"."""
+    if not target or call is None:
+        return True
+    teams = [str(t).lower() for t in target.get("teams") or []]
+    directions = [str(d).lower() for d in target.get("directions") or []]
+    if teams and (call.team_ref or "").lower() not in teams:
+        return False
+    return not (directions and (call.direction or "").lower() not in directions)
+
+
+def auto_versions(db: Session, call: m.Call | None = None) -> list[int]:
+    """Scorecard versions applied automatically to newly transcribed calls (optionally for one call)."""
+    rows = db.execute(select(Scorecard.current_version_id, Scorecard.target).where(
+        Scorecard.enabled.is_(True), Scorecard.archived.is_(False),
+        Scorecard.current_version_id.is_not(None)).order_by(Scorecard.id)).all()
+    return [vid for vid, target in rows if applies_to(target, call)]
 
 
 # -- scoring ----------------------------------------------------------------------------------------

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from callintel import models as m
 from callintel import scorecards
 from callintel.insights import WINDOWS, window_bounds
-from callintel.models import Call, CallAnalysis, CallEvaluation, Scorecard, ScorecardCriterion, ScorecardVersion
+from callintel.models import Call, CallAnalysis, CallEvaluation, CoachingTask, Scorecard, ScorecardCriterion, ScorecardVersion
 
 FEW_CALLS = 5  # below this many scored calls, numbers are shown but marked as an early read
 
@@ -223,13 +223,18 @@ def detail(db: Session, agent: str, window: str = "last_90") -> dict[str, Any] |
                        for sid, p in sorted(scores.get(c.id, CallScores()).pct.items())],
         })
     durations = [c.duration_s for c in mine if c.duration_s]
+    coaching = [{"id": t.id, "criterion_key": t.criterion_key, "criterion_name": t.criterion_name,
+                 "note": t.note, "call_id": t.call_id, "created_at": iso(t.created_at)}
+                for t in db.scalars(select(CoachingTask).where(CoachingTask.agent_ref == agent,
+                                                               CoachingTask.status == "open")
+                                    .order_by(CoachingTask.id.desc()).limit(50))]
     return {
         "agent": agent, "team": team, "window": win, "few_calls": FEW_CALLS,
         "compare_label": f"Team {team}" if team else "All agents",
         "calls": len(mine), "scored_calls": sum(1 for c in mine if scores.get(c.id)),
         "talk_s": round(sum(durations)), "avg_call_s": round(sum(durations) / len(durations)) if durations else None,
         "resolution": dict(Counter(r["resolution_status"] for r in recent if r["resolution_status"])),
-        "scorecards": by_card, "recent": recent,
+        "scorecards": by_card, "recent": recent, "coaching": coaching,
     }
 
 

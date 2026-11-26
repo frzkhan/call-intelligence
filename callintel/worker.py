@@ -22,15 +22,17 @@ if not config.ALLOW_MODEL_DOWNLOADS:
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
-from callintel import jobs, scorecards
+from callintel import jobs, rules, scorecards
 from callintel import models as m
 from callintel.db import SessionLocal
+from callintel.metrics import talk_stats
 from callintel.models import (
     AudioAsset,
     CallAnalysis,
     CallEvaluation,
+    CallFlag,
     CriterionEvaluation,
     ProcessingJob,
     ScorecardVersion,
@@ -43,9 +45,9 @@ from callintel.models import (
 from callintel.pipeline.analyze import PROMPT_VERSION, AnalysisError, Line, OllamaAnalyzer, basis_fingerprint
 from callintel.pipeline.audio import AudioError
 from callintel.pipeline.evaluate import PROMPT_VERSION as EVAL_PROMPT_VERSION
-from callintel.pipeline.evaluate import Criterion, OllamaEvaluator
+from callintel.pipeline.evaluate import Criterion, EvalRun, OllamaEvaluator
 from callintel.pipeline.run import ModelCache, PipelineResult, run_pipeline, write_raw_outputs
-from callintel.settings import AnalysisSettings, get_processing
+from callintel.settings import AnalysisSettings, get_policies, get_processing
 
 log = logging.getLogger("callintel.worker")
 HEARTBEAT_SECONDS = 10
@@ -182,6 +184,8 @@ class Worker:
         basis = basis_fingerprint(roles, [ln.speaker for ln in lines])
         db.add(CallAnalysis(job_id=job.id, call_id=call.id, transcript_job_id=src, model=cfg.model,
                             prompt_version=PROMPT_VERSION, result=run.result, basis=basis))
+        _refresh_flags(db, job, call, list(speakers.values()), _segments(db, src),
+                       resolution_status=run.result.get("resolution_status"))
         _close_stage(job)
         job.status, job.progress, job.finished_at, job.worker_pid = m.COMPLETED, 1.0, utcnow(), None
         job.result_meta = run.stats
@@ -200,10 +204,33 @@ class Worker:
         if not lines:
             _skip(db, job, "There is no speech in the transcript to score.")
             return
-        criteria = [Criterion(c.key, c.name, c.weight, c.instructions) for c in version.criteria]
+        criteria = [Criterion(c.key, c.name, c.weight, c.instructions) for c in version.criteria
+                    if c.kind != "rule"]
+        llm_criteria = criteria
         call = job.call
-        evaluator = OllamaEvaluator(cfg.base_url, cfg.model, cfg.output_language, cfg.max_context, cfg.timeout_s)
-        run = evaluator.evaluate(lines, {"duration_s": call.duration_s, "direction": call.direction}, criteria)
+        segs = _segments(db, job.source_job_id)
+        stats = talk_stats(call.duration_s, [(s.speaker_id, s.start, s.end) for s in segs], None)
+        rule_lines = _rule_lines(segs, speakers)
+        computed = {c.id: rules.evaluate_rule(c.rule, rule_lines, call.duration_s, stats)
+                    for c in version.criteria if c.kind == "rule"}
+        if llm_criteria:
+            evaluator = OllamaEvaluator(cfg.base_url, cfg.model, cfg.output_language, cfg.max_context, cfg.timeout_s)
+            run = evaluator.evaluate(lines, {"duration_s": call.duration_s, "direction": call.direction},
+                                     llm_criteria)
+        else:
+            # Every criterion is a code rule: no model needed at all.
+            run = EvalRun(items=[], raw="{}", messages=[], stats={"model": "rules", "seconds": 0.0,
+                                                                  "prompt_tokens": 0, "output_tokens": 0})
+        by_key = {it["key"]: it for it in run.items}
+        ordered = []
+        for c in version.criteria:
+            if c.kind == "rule":
+                ordered.append({"key": c.key, **computed[c.id]})
+            else:
+                ordered.append(by_key.get(c.key) or {
+                    "key": c.key, "status": "uncertain", "confidence": "low", "evidence": [],
+                    "explanation": "The model gave no judgment for this criterion."})
+        run.items = ordered
         db.refresh(job)
         if job.cancel_requested:
             raise Cancelled()
@@ -217,8 +244,9 @@ class Worker:
 
         basis = basis_fingerprint({s.label: s.role for s in speakers.values()}, [ln.speaker for ln in lines])
         ev = CallEvaluation(job_id=job.id, call_id=call.id, transcript_job_id=job.source_job_id,
-                            scorecard_version_id=version.id, model=cfg.model, prompt_version=EVAL_PROMPT_VERSION,
-                            basis=basis)
+                            scorecard_version_id=version.id,
+                            model=cfg.model if llm_criteria else "rules",
+                            prompt_version=EVAL_PROMPT_VERSION, basis=basis)
         db.add(ev)
         db.flush()
         for pos, (c, it) in enumerate(zip(version.criteria, run.items, strict=True)):
@@ -233,7 +261,6 @@ class Worker:
 
 
 def _transcript(db, job: ProcessingJob) -> tuple[dict[int, Speaker], list[Line]]:
-    """Speakers and lines of the transcript a reader job (analysis/evaluation) works on."""
     src = job.source_job_id
     if src is None:
         raise AnalysisError("The transcript for this job no longer exists. Run it again from the call page.")
@@ -247,6 +274,44 @@ def _transcript(db, job: ProcessingJob) -> tuple[dict[int, Speaker], list[Line]]
                     role_source=spk.role_source if spk else "none", text=seg.text)
 
     return speakers, [line(sg) for sg in segs]
+
+
+def _segments(db, job_id: int | None) -> list[TranscriptSegment]:
+    if job_id is None:
+        return []
+    return list(db.scalars(select(TranscriptSegment).where(TranscriptSegment.job_id == job_id)
+                           .order_by(TranscriptSegment.idx)))
+
+
+def _rule_lines(segments: list[TranscriptSegment],
+                speakers: dict[int, Speaker] | list[Speaker]) -> list[rules.Line]:
+    by_id = dict(speakers) if isinstance(speakers, dict) else {s.id: s for s in speakers}
+    out = []
+    for seg in segments:
+        spk = by_id.get(seg.speaker_id) if seg.speaker_id is not None else None
+        out.append(rules.Line(idx=seg.idx, start=seg.start, end=seg.end, text=seg.text,
+                              role=spk.role if spk else "unknown",
+                              speaker=spk.label if spk else "UNKNOWN",
+                              speaker_id=seg.speaker_id))
+    return out
+
+
+def _refresh_flags(db, job: ProcessingJob, call, speakers, segments: list[TranscriptSegment],
+                   resolution_status: str | None = None) -> None:
+    """Recompute deterministic flags. Reviewed flags are kept; open rule flags are replaced."""
+    pol = get_policies(db).flags
+    db.execute(delete(CallFlag).where(CallFlag.call_id == call.id, CallFlag.source == "rule",
+                                      CallFlag.review_status == "open"))
+    if not pol.enabled or not segments:
+        return
+    stats = talk_stats(call.duration_s, [(s.speaker_id, s.start, s.end) for s in segments], None)
+    findings = rules.detect_flags(_rule_lines(segments, speakers), call.duration_s, stats, pol,
+                                  resolution_status)
+    for f in findings:
+        db.add(CallFlag(call_id=call.id, job_id=job.id, type=f.type, severity=f.severity,
+                        explanation=f.explanation, evidence=f.evidence, confidence=f.confidence,
+                        source=f.source))
+    db.flush()
 
 
 def _skip(db, job: ProcessingJob, why: str) -> None:
@@ -318,6 +383,7 @@ def _persist(db, job: ProcessingJob, res: PipelineResult, speech_wav: Path) -> N
     call = job.call
     labels = sorted({t.speaker for t in res.turns_full} | {u.speaker for u in res.utterances})
     speakers = {lab: Speaker(job_id=job.id, call_id=call.id, label=lab,
+                             role_source=res.speaker_sources.get(lab, "none"),
                              speech_seconds=round(res.speech_seconds.get(lab, 0.0), 2)) for lab in labels}
     db.add_all(speakers.values())
     db.flush()
@@ -338,6 +404,8 @@ def _persist(db, job: ProcessingJob, res: PipelineResult, speech_wav: Path) -> N
             db.add(TranscriptWord(job_id=job.id, segment_id=seg.id, idx=wi, start=round(w.start, 3),
                                   end=round(w.end, 3), text=w.text, probability=w.prob))
 
+    _refresh_flags(db, job, call, list(speakers.values()), segs)
+
     asset = db.scalar(select(AudioAsset).where(AudioAsset.call_id == call.id, AudioAsset.kind == "speech_16k"))
     rel = str(speech_wav.relative_to(config.DATA_DIR))
     if asset is None:
@@ -356,7 +424,7 @@ def _persist(db, job: ProcessingJob, res: PipelineResult, speech_wav: Path) -> N
         if get_processing(db).analysis.enabled:
             with contextlib.suppress(jobs.JobStateError):
                 jobs.enqueue_analysis(db, call, reason="auto")
-        for version_id in scorecards.auto_versions(db):
+        for version_id in scorecards.auto_versions(db, call):
             with contextlib.suppress(jobs.JobStateError):
                 jobs.enqueue_evaluation(db, call, version_id, reason="auto")
     db.commit()

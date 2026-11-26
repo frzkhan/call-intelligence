@@ -9,7 +9,19 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from callintel import __version__, auth, config
-from callintel.api import admin, agents_api, auth_api, calls, events, insights_api, qa
+from callintel.api import (
+    admin,
+    agents_api,
+    auth_api,
+    calls,
+    events,
+    export_api,
+    insights_api,
+    qa,
+    reports_api,
+    review_api,
+    search_api,
+)
 
 log = logging.getLogger("callintel")
 
@@ -31,6 +43,10 @@ def create_app(start_worker: bool = False, start_scanner: bool = False, start_in
             from callintel.sources.scanner import SourceScanner
             app.state.scanner = SourceScanner()
             app.state.scanner.start()
+        if start_worker:
+            from callintel.maintenance import Maintenance
+            app.state.maintenance = Maintenance()
+            app.state.maintenance.start()
         yield
         if start_insights:
             app.state.insights.stop.set()
@@ -38,6 +54,7 @@ def create_app(start_worker: bool = False, start_scanner: bool = False, start_in
         if start_scanner:
             app.state.scanner.stop.set()
         if start_worker:
+            app.state.maintenance.stop.set()
             app.state.worker.shutdown()
 
     app = FastAPI(title="Call Intelligence", version=__version__, lifespan=lifespan)
@@ -61,6 +78,10 @@ def create_app(start_worker: bool = False, start_scanner: bool = False, start_in
     app.include_router(qa.router, dependencies=signed_in)
     app.include_router(insights_api.router, dependencies=[Depends(auth.require_manager)])
     app.include_router(agents_api.router, dependencies=signed_in)
+    app.include_router(review_api.router, dependencies=signed_in)
+    app.include_router(reports_api.router, dependencies=signed_in)
+    app.include_router(search_api.router, dependencies=signed_in)
+    app.include_router(export_api.router, dependencies=signed_in)
 
     @app.get("/api/health")
     def health():

@@ -31,6 +31,9 @@ class DiarizationSettings(BaseModel):
     min_speakers: int | None = Field(default=None, ge=1, le=10)
     max_speakers: int | None = Field(default=None, ge=1, le=10)
     device: str = "cpu"  # pyannote on Apple MPS is unreliable; CUDA is used when set to "auto"
+    # Two-channel recordings (one party per channel) get exact speaker attribution instead of
+    # diarization. Turn off if your stereo files are dual-mono or both sides are mixed.
+    channel_roles: bool = True
 
     @model_validator(mode="after")
     def _check(self) -> DiarizationSettings:
@@ -107,5 +110,72 @@ def put_processing(db: Session, new: ProcessingSettings) -> ProcessingSettings:
         row.value = new.model_dump()
     else:
         db.add(SystemSetting(key=KEY, value=new.model_dump()))
+    db.commit()
+    return new
+
+
+# --- retention, flags and phrases ---------------------------------------------------------------
+
+DEFAULT_CANCEL_TERMS = [
+    "cancel", "cancellation", "disconnect", "terminate", "switch to", "leave you", "close my account",
+    "band kar", "band karna", "mansookh", "منسوخ", "بند کر",
+]
+DEFAULT_SUPERVISOR_TERMS = [
+    "supervisor", "manager", "senior", "escalate", "speak to your boss", "complaint department",
+    "incharge", "انچارج", "منیجر",
+]
+DEFAULT_PROMISE_TERMS = [
+    "guarantee", "promise", "definitely free", "100% free", "no charge", "discount", "waiver",
+    "refund", "ضمانت", "مفت",
+]
+
+
+class RetentionSettings(BaseModel):
+    """Delete old audio/transcripts automatically. Off (None) means keep everything."""
+
+    audio_days: int | None = Field(default=None, ge=1, le=3650)
+    transcript_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class FlagSettings(BaseModel):
+    enabled: bool = True
+    cancel_terms: list[str] = Field(default_factory=lambda: list(DEFAULT_CANCEL_TERMS))
+    supervisor_terms: list[str] = Field(default_factory=lambda: list(DEFAULT_SUPERVISOR_TERMS))
+    promise_terms: list[str] = Field(default_factory=lambda: list(DEFAULT_PROMISE_TERMS))
+    # Phrases an agent must say (e.g. a recording disclosure). Empty means the rule is off.
+    required_phrases: list[str] = Field(default_factory=list)
+    max_agent_talk_pct: int = Field(default=65, ge=20, le=95)
+    max_monologue_s: int = Field(default=120, ge=30, le=1800)
+
+    @field_validator("cancel_terms", "supervisor_terms", "promise_terms", "required_phrases")
+    @classmethod
+    def _clean(cls, v: list[str]) -> list[str]:
+        return [x.strip() for x in v if x.strip()]
+
+
+class PoliciesSettings(BaseModel):
+    retention: RetentionSettings = Field(default_factory=RetentionSettings)
+    flags: FlagSettings = Field(default_factory=FlagSettings)
+
+
+POLICY_KEY = "policies"
+
+
+def get_policies(db: Session) -> PoliciesSettings:
+    row = db.get(SystemSetting, POLICY_KEY)
+    merged = PoliciesSettings().model_dump()
+    if row and isinstance(row.value, dict):
+        for section, vals in row.value.items():
+            if isinstance(vals, dict) and section in merged:
+                merged[section].update(vals)
+    return PoliciesSettings.model_validate(merged)
+
+
+def put_policies(db: Session, new: PoliciesSettings) -> PoliciesSettings:
+    row = db.get(SystemSetting, POLICY_KEY)
+    if row:
+        row.value = new.model_dump()
+    else:
+        db.add(SystemSetting(key=POLICY_KEY, value=new.model_dump()))
     db.commit()
     return new
