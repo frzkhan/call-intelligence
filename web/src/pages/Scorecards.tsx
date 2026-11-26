@@ -57,9 +57,13 @@ function ScorecardsList() {
       {list.data?.length === 0 && !editing && (
         <div className="card empty-state"><ClipboardCheck size={28} /><strong>No scorecards yet</strong><span>Start from the sales or support template, or build your own.</span></div>
       )}
-      {!editing && list.data?.map((sc) => (
-        <ScorecardCard key={sc.id} sc={sc} onEdit={() => setEditing({ id: sc.id, draft: toInput(sc) })} onChange={refresh} />
-      ))}
+      {!editing && list.data && list.data.length > 0 && (
+        <div className="card scorecards-list">
+          {list.data.map((sc) => (
+            <ScorecardCard key={sc.id} sc={sc} onEdit={() => setEditing({ id: sc.id, draft: toInput(sc) })} onChange={refresh} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -73,8 +77,8 @@ function ScorecardCard({ sc, onEdit, onChange }: { sc: Scorecard; onEdit: () => 
   const toggle = useMutation({ mutationFn: () => api.toggleScorecard(sc.id, !sc.enabled), onSuccess: onChange });
   const archive = useMutation({ mutationFn: () => api.archiveScorecard(sc.id), onSuccess: onChange });
   return (
-    <section className="card">
-      <div className="card-head">
+    <section className="block">
+      <div className="block-head">
         <div>
           <h2>{sc.name} <span className="badge">v{sc.version}</span> {sc.enabled ? <span className="badge ok">Auto-scoring</span> : <span className="badge" title="Not used for new calls. You can still score a call with it from the call page.">Manual only</span>}</h2>
           <p>{sc.description ?? "No description"} · {sc.criteria.length} criteria · {sc.evaluations} evaluations · updated {dateTime(sc.updated_at)}</p>

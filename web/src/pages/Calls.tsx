@@ -79,18 +79,17 @@ export default function CallsPage() {
       />
 
       <div className="stat-grid">
-        <Stat label="Total calls" value={st ? String(st.total) : "–"} />
-        <Stat label="Processing" value={st ? String(st.processing) : "–"} hint={st?.processing ? "in the queue or running" : "queue is empty"} />
+        <Stat label="Calls" value={st ? String(st.total) : "–"} hint="all time" />
+        <Stat label="In the queue" value={st ? String(st.processing) : "–"} tone={st?.failed ? "bad" : undefined}
+          hint={st ? (st.failed ? `${st.failed} failed · open to retry` : "nothing failed") : ""} />
         <Stat
-          label="Average QA score"
+          label="Average QA"
           value={qaMain ? `${Math.round(qaMain.avg_pct)}%` : "–"}
           tone={scoreTone(qaMain?.avg_pct)}
-          hint={qaMain ? [`${qaMain.name}${qaMain.auto ? "" : " (manual)"}, ${qaMain.calls} ${qaMain.calls === 1 ? "call" : "calls"}`, ...qaOthers.map((x) => `${x.name} ${Math.round(x.avg_pct)}%`)].join(" · ") : "no calls scored yet"}
+          hint={qaMain ? `${qaMain.name}${qaMain.auto ? "" : " (manual)"} · ${qaMain.calls} ${qaMain.calls === 1 ? "call" : "calls"}${qaOthers.length ? " · " + qaOthers.map((x) => `${x.name} ${Math.round(x.avg_pct)}%`).join(" · ") : ""}` : "no calls scored yet"}
         />
         {manage && <Stat label="Roles to confirm" value={st ? String(st.roles_to_confirm) : "–"} tone={st?.roles_to_confirm ? "warn" : undefined}
           hint={st?.roles_to_confirm ? "say which voice is the agent" : "all set"} />}
-        {manage && <Stat label="Failed" value={st ? String(st.failed) : "–"} tone={st?.failed ? "bad" : undefined}
-          hint={st?.failed ? "open the call to retry" : "nothing failed"} />}
       </div>
 
       <ErrorText error={upload.error} />
@@ -145,13 +144,11 @@ export default function CallsPage() {
             <thead>
               <tr>
                 {manage && <th className="check-col"><input type="checkbox" checked={allChecked} onChange={toggleAll} aria-label="Select all calls shown" /></th>}
-                <th>Recording</th>
+                <th>Call</th>
                 {!agent && <th>Agent</th>}
                 <th>Status</th>
                 <th>Reason for call</th>
-                <th className="num">QA score</th>
-                <th>Speakers</th>
-                <th className="num">Duration</th>
+                <th className="num">Score</th>
                 <th aria-label="Actions" />
               </tr>
             </thead>
@@ -171,10 +168,15 @@ export default function CallsPage() {
                         <div>
                           <div className="file">{c.original_filename}</div>
                           <div className="sub muted">
-                            #{c.id} · {dateTime(c.imported_at)}
+                            #{c.id} · {clock(c.duration_s)} · {dateTime(c.imported_at)}
                             {c.external_call_id && ` · ${c.external_call_id}`}
                             {c.import_method === "source" && " · from folder"}
                           </div>
+                          {c.speaker_count > 0 && (
+                            <div className={`sub ${c.roles_state === "confirmed" ? "muted" : "needs"}`}>
+                              {c.speaker_count} speakers · {ROLES_TEXT[c.roles_state]}
+                            </div>
+                          )}
                           {c.status === "failed" && job?.error && <div className="sub error-text">{job.error.split(" Details:")[0]}</div>}
                         </div>
                       </div>
@@ -186,22 +188,7 @@ export default function CallsPage() {
                     )}
                     <td className="nowrap-cell"><StatusBadge status={c.status} progress={job?.progress} /></td>
                     <td className="intent-cell"><IntentCell call={c} /></td>
-                    <td className="num">
-                      {c.qa_summary?.length ? c.qa_summary.map((s) => (
-                        <div key={s.scorecard_id} className={`qa-cell ${s.auto ? "" : "manual"}`}
-                          title={s.auto ? s.name : `${s.name}: scored by hand with a scorecard that isn't used for new calls`}>
-                          <span className="muted small">{s.name}{!s.auto && " (manual)"}</span> <span className={`score small-score ${s.auto ? scoreTone(s.pct) : "muted"}`}>{s.pct == null ? "–" : `${Math.round(s.pct)}%`}</span>
-                        </div>
-                      )) : <span className="muted">–</span>}
-                    </td>
-                    <td>
-                      {c.speaker_count > 0 ? (
-                        <span className={`roles ${c.roles_state === "confirmed" ? "" : "needs"}`}>
-                          {c.speaker_count} · {ROLES_TEXT[c.roles_state]}
-                        </span>
-                      ) : <span className="muted">–</span>}
-                    </td>
-                    <td className="num muted">{clock(c.duration_s)}</td>
+                    <td className="num"><ScoreCell call={c} /></td>
                     <td className="actions" onClick={(e) => e.stopPropagation()}>
                       {manage && job && (c.status === "failed" || c.status === "cancelled") && (
                         <button className="quiet sm" onClick={() => retry.mutate(job.id)}>Retry</button>
@@ -256,4 +243,23 @@ function IntentCell({ call: c }: { call: CallSummary }) {
   if (aj && isActive(aj.status)) return <span className="muted small"><span className="spinner" /> {aj.status === "queued" ? "Analysis queued" : "Analysing…"}</span>;
   if (aj?.status === "failed") return <span className="error-text small" title={aj.error ?? ""}>Analysis failed</span>;
   return <span className="muted">–</span>;
+}
+
+/** One score in the row: the auto scorecard if there is one, with the rest folded into a +N. */
+function ScoreCell({ call: c }: { call: CallSummary }) {
+  const list = c.qa_summary ?? [];
+  if (!list.length) return <span className="muted">–</span>;
+  const main = list.find((s) => s.auto) ?? list[0];
+  const extra = list.filter((s) => s !== main);
+  return (
+    <span className="score-cell">
+      <span className={`score small-score ${main.auto ? scoreTone(main.pct) : "muted"}`}
+        title={main.auto ? main.name : `${main.name} (manual)`}>
+        {main.pct == null ? "–" : `${Math.round(main.pct)}%`}
+      </span>
+      {extra.length > 0 && (
+        <span className="muted small ml-6" title={extra.map((s) => `${s.name} ${s.pct == null ? "–" : `${Math.round(s.pct)}%`}`).join(" · ")}>+{extra.length}</span>
+      )}
+    </span>
+  );
 }
