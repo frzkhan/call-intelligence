@@ -113,7 +113,7 @@ function RunView({ id, opts, onRerun }: { id: number; opts?: InsightOptions; onR
         <div>
           <h2 className="insight-q">{r.question}</h2>
           <p>
-            {res?.topic_label ?? opts?.topics.find((t) => t.key === r.topic)?.label ?? "Choosing data…"}
+            {res?.topic_label ?? (r.topic === "unsupported" ? "Not in stored data" : opts?.topics.find((t) => t.key === r.topic)?.label) ?? "Choosing data…"}
             {res?.window && ` · ${res.window.label} (by import date)`}
             {res?.criterion && ` · ${res.criterion.name}`}
             {r.model && res?.kind === "themes" && <span title={`Model: ${r.model}`}> · grouped by the AI</span>}
@@ -171,7 +171,7 @@ function Result({ res }: { res: InsightResult }) {
     <div className="result">
       {res.warning && <div className="banner">{res.warning}</div>}
       <p className="headline">{res.headline}</p>
-      {res.narrative && <p className="narrative"><span className="tag ai">AI summary</span> {res.narrative}</p>}
+      {res.narrative && <p className="narrative">{res.kind !== "unsupported" && <span className="tag ai">AI summary</span>} {res.narrative}</p>}
       {res.kind === "themes" && res.themes && res.themes.length > 0 && (
         <ol className="themes">{res.themes.map((t, i) => <Theme key={t.name} t={t} rank={i + 1} max={res.themes![0].calls} />)}</ol>
       )}

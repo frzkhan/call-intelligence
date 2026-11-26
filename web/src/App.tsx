@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AudioLines, ClipboardCheck, Lightbulb, Menu, PhoneCall, Settings as SettingsIcon, UserRound, Users } from "lucide-react";
+import { AudioLines, ClipboardCheck, Lightbulb, Menu, PhoneCall, Settings as SettingsIcon, UserRound, Users, X } from "lucide-react";
 import { api } from "./api";
 import { AuthGate, useAccess, UserMenu } from "./auth";
 import { useJobEvents } from "./events";
@@ -28,34 +28,36 @@ function Shell() {
 
   return (
     <div className={`shell ${open ? "nav-open" : ""}`}>
-      <header className="topbar">
+      <aside className="sidebar" aria-label="Main navigation">
         <div className="brand">
           <span className="brand-mark" aria-hidden><AudioLines size={15} strokeWidth={2.4} /></span>
           <span className="brand-name">Call Intelligence</span>
+          <button className="icon-btn nav-close" onClick={() => setOpen(false)} aria-label="Close menu"><X size={18} /></button>
         </div>
-        <nav className="nav" aria-label="Main navigation">
+        <nav className="nav">
           <NavLink to="/" end className={({ isActive }) => (isActive || loc.pathname.startsWith("/calls") ? "active" : "")}>
-            <PhoneCall size={15} /> {agent ? "My calls" : "Calls"}
+            <PhoneCall size={16} /> {agent ? "My calls" : "Calls"}
           </NavLink>
-          {agent && user.agent_name && <NavLink to={myReport}><UserRound size={15} /> My report</NavLink>}
-          {manage && <NavLink to="/agents"><Users size={15} /> Agents</NavLink>}
-          {manage && <NavLink to="/insights"><Lightbulb size={15} /> Insights</NavLink>}
-          <NavLink to="/scorecards"><ClipboardCheck size={15} /> Scorecards</NavLink>
-          {admin && <NavLink to="/settings"><SettingsIcon size={15} /> Settings</NavLink>}
+          {agent && user.agent_name && <NavLink to={myReport}><UserRound size={16} /> My report</NavLink>}
+          {manage && <NavLink to="/agents"><Users size={16} /> Agents</NavLink>}
+          {manage && <NavLink to="/insights"><Lightbulb size={16} /> Insights</NavLink>}
+          <NavLink to="/scorecards"><ClipboardCheck size={16} /> Scorecards</NavLink>
         </nav>
-        <div className="topbar-right">
-          <div className="worker-line">
-            <span className={`status-dot ${!sys.data ? "" : workerDown ? "bad" : "ok"}`} aria-hidden />
-            <span className="worker-text">{!sys.data ? "Connecting…" : workerDown ? "Processing stopped" : "Processing running"}</span>
-            {sys.data && <span className="version">v{sys.data.version}</span>}
-          </div>
+        <nav className="nav nav-bottom">
+          {admin && <NavLink to="/settings"><SettingsIcon size={16} /> Settings</NavLink>}
+        </nav>
+        <div className="sidebar-foot">
           <UserMenu />
-          <button className="icon-btn nav-toggle" onClick={() => setOpen(!open)} aria-label="Menu" aria-expanded={open}><Menu size={18} /></button>
         </div>
-      </header>
+      </aside>
       <div className="scrim" onClick={() => setOpen(false)} aria-hidden />
 
       <div className="main-col">
+        <header className="mobile-bar">
+          <button className="icon-btn" onClick={() => setOpen(true)} aria-label="Open menu"><Menu size={20} /></button>
+          <span className="brand-mark" aria-hidden><AudioLines size={14} strokeWidth={2.4} /></span>
+          <span className="brand-name">Call Intelligence</span>
+        </header>
         {workerDown && manage && <div className="app-banner error">The processing worker isn't running. New recordings will wait in the queue until it restarts.</div>}
         {sys.isError && <div className="app-banner error">Can't reach the server. Check that <code>callintel serve</code> is running.</div>}
         {agent && !user.agent_name && <div className="app-banner">Your account isn't linked to an agent name yet, so no calls are shown. Ask an admin to set it.</div>}

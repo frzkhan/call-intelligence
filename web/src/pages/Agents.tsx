@@ -180,14 +180,11 @@ export function AgentDetailPage() {
       {!d ? (!q.error && <div className="skeleton skeleton-h240" />) : (
         <>
           <div className="stat-grid">
-            <Tile label="Calls" value={String(d.calls)} hint={`${hours(d.talk_s)} on calls`} />
-            <Tile label="Average call" value={clock(d.avg_call_s)} hint="minutes:seconds" />
-            <Tile label={card ? `Average score` : "Average score"} value={pct(card?.agent?.avg_pct)} tone={scoreTone(card?.agent?.avg_pct)}
-              hint={card ? `${card.name} · ${d.compare_label} ${pct(card.peers?.avg_pct)}` : "no calls scored"} />
+            <Tile label="Calls" value={String(d.calls)} hint={`${hours(d.talk_s)} on calls · avg ${clock(d.avg_call_s)}`} />
+            <Tile label="Average score" value={pct(card?.agent?.avg_pct)} tone={scoreTone(card?.agent?.avg_pct)}
+              hint={card ? `${card.name} · ${d.compare_label} ${pct(card.peers?.avg_pct)} · ${d.scored_calls} scored` : "no calls scored"} />
             <Tile label="Resolved" value={resolved ? pct((100 * (d.resolution.resolved ?? 0)) / resolved) : "–"}
-              hint={resolved ? `${d.resolution.resolved ?? 0} of ${resolved} calls with an outcome` : "no AI summaries yet"} />
-            <Tile label="Scored calls" value={String(d.scored_calls)} hint={d.scored_calls < d.few_calls ? "early read: few calls so far" : "enough for a fair average"}
-              tone={d.scored_calls < d.few_calls ? "warn" : undefined} />
+              hint={resolved ? `${d.resolution.resolved ?? 0} of ${resolved} with an outcome` : "no AI summaries yet"} />
           </div>
 
           {d.scorecards.length > 1 && (

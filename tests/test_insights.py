@@ -119,6 +119,34 @@ def test_free_question_without_llm_is_a_clear_failure(db):
     assert run.status == "failed" and "Turn on conversation analysis" in run.error
 
 
+def test_unanswerable_guard_targets_process_and_detail_questions():
+    # The reported bug: a yes/no about collecting names must not be routed to "reasons for calling".
+    assert insights.unanswerable_reason("do we ask customer names?")
+    assert insights.unanswerable_reason("Do we ask customers for their email address?")
+    assert insights.unanswerable_reason("are our agents following the script?")
+    assert insights.unanswerable_reason("what is our refund policy?")
+    # Real content questions must still reach the router.
+    assert insights.unanswerable_reason("why are customers cancelling?") is None
+    assert insights.unanswerable_reason("which agents struggle with closing sales?") is None
+    assert insights.unanswerable_reason("how are our agents doing on closing?") is None
+    assert insights.unanswerable_reason("what are customers asking for that we don't offer?") is None
+    assert insights.unanswerable_reason("do we have complaints about billing?") is None
+    assert insights.unanswerable_reason("what do customers say about our refund policy?") is None
+
+
+def test_unanswerable_question_is_refused_without_calling_the_router(db):
+    def planner_should_not_run(messages, schema):
+        raise AssertionError("the router must not run for an unanswerable question")
+
+    run = InsightRun(question="do we ask customer names?", params={"window": "all"})
+    db.add(run)
+    db.commit()
+    insights.execute_run(db, run, planner_should_not_run)
+    assert run.status == "completed" and run.topic == "unsupported"
+    assert run.result["kind"] == "unsupported"
+    assert "name" in (run.result.get("narrative") or "").lower()
+
+
 
 def test_named_terms_flag_restrictions():
     assert insights.named_terms("What do customers in Peshawar keep calling about?") == ["Peshawar"]
