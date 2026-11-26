@@ -48,11 +48,6 @@ function Shell() {
         </nav>
         <div className="sidebar-foot">
           <UserMenu />
-          <div className="worker-line">
-            <span className={`status-dot ${!sys.data ? "" : workerDown ? "bad" : "ok"}`} aria-hidden />
-            <span>{!sys.data ? "Connecting…" : workerDown ? "Processing stopped" : "Processing running"}</span>
-            {sys.data && <span className="version">v{sys.data.version}</span>}
-          </div>
         </div>
       </aside>
       <div className="scrim" onClick={() => setOpen(false)} aria-hidden />

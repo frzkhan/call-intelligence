@@ -214,11 +214,6 @@ legend + * { clear: both; }
   display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 10px 2px 2px;
   border-top: 1px solid var(--border);
 }
-.worker-line { display: flex; align-items: center; gap: 7px; padding: 0 8px; font-size: 12px; color: var(--muted); }
-.status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--subtle); flex: none; }
-.status-dot.ok { background: var(--ok); }
-.status-dot.bad { background: var(--bad); }
-.version { margin-left: auto; color: var(--subtle); font-variant-numeric: tabular-nums; }
 .mobile-bar { display: none; }
 .scrim { display: none; }
 
