@@ -493,6 +493,41 @@ def qa_failure_answer(db: Session, start: datetime | None, end: datetime, window
 
 # -- planning a free-text question -------------------------------------------------------------------
 
+_NOT_NAMES = {"QA", "AI", "I", "OK", "SMS"}
+
+# Questions the stored analyses structurally cannot answer, caught deterministically before the router
+# gets a chance to pick the "closest" topic and answer something else. The router prompt also asks the
+# model to refuse these, but a small local model drifts; this is the backstop.
+_COLLECT = re.compile(r"\b(ask(?:s|ed|ing)?|collect(?:s|ed|ing)?|captur(?:e|es|ed|ing)|record(?:s|ed|ing)?|"
+                      r"take|taking|verify|verif(?:y|ies|ied|ying)|confirm(?:s|ed|ing)?|"
+                      r"request(?:s|ed|ing)?|get|getting)\b", re.I)
+_DETAIL = re.compile(r"\b(names?|named|e-?mail|phone|numbers?|address(?:es)?|cnic|id|identification|"
+                     r"date of birth|dob|account)\b", re.I)
+_PROCESS = re.compile(r"\b(do|does|did|are|is|were|have|has|can|should|will)\s+"
+                      r"(we|our|the (?:company|team|business)|agents?|staff|employees)\b", re.I)
+_PROCESS_WORD = re.compile(r"\b(policy|policies|process(?:es)?|procedures?|training|trained|script(?:s)?|"
+                           r"guidelines?|supposed to|required to|allowed to|permitted to)\b", re.I)
+_TOPIC_HINT = re.compile(r"\b(complain\w*|cancel\w*|objection\w*|unresolved|request\w*|qa|criteri\w*|"
+                         r"product\w*)\b", re.I)
+
+
+def unanswerable_reason(question: str) -> str | None:
+    """Why this question can't be answered from stored call analyses, or None if it might be.
+
+    Deliberately narrow: it targets the two confident failures small models make most often — asking
+    whether staff collect a customer detail, and asking whether the business or its agents do something
+    (policy, process, practice). Real content questions (complaints, cancellations, agent performance)
+    pass through to the router.
+    """
+    if _COLLECT.search(question) and _DETAIL.search(question):
+        return ("asks whether a customer detail such as a name, number or address was collected, which the "
+                "stored call analyses don't record")
+    if _PROCESS.search(question) and _PROCESS_WORD.search(question) and not _TOPIC_HINT.search(question):
+        return ("asks about company policy, process or how staff behave, which the stored call analyses "
+                "can't answer")
+    return None
+
+
 def plan(llm: LLM, question: str, criteria: list[dict[str, Any]]) -> dict[str, Any]:
     """Pick the stored data that can answer the question, and note any restriction it can't apply."""
     topics = [*TOPICS, "unsupported"]
@@ -510,7 +545,17 @@ def plan(llm: LLM, question: str, criteria: list[dict[str, Any]]) -> dict[str, A
         {"role": "user", "content": (
             f"Question: {question}\n\nFirst, restriction: if the question is limited to a specific place, named "
             f"product, event, campaign or person, write that limit in a few words; otherwise write none.\n\n"
-            f"Then choose the topic:\n{desc}\n- unsupported: none of these is about what the question asks\n\n"
+            f"The stored data holds only what customers said in calls (summarised per call) plus QA scores per "
+            f"criterion. It does not hold company policy, process, training, scripts, staffing or pricing "
+            f"decisions, and it cannot answer whether the business or its agents did a specific thing. Choose a "
+            f"topic only if one of the stored fields below literally contains the answer; otherwise choose "
+            f"unsupported:\n{desc}\n- unsupported: the question asks about policy, process, practice, or "
+            f"anything not listed above\n\n"
+            f"Choose unsupported for questions like \"Do we ask customers for their name?\", \"What is our refund "
+            f"policy?\", \"Are agents following the script?\" and \"How much revenue did we make?\". When unsure, "
+            f"choose unsupported rather than the closest topic.\n\n"
+            f"In why, name the stored field that contains the answer (for example reason_for_contact, complaints, "
+            f"cancellation); if none does, choose unsupported.\n\n"
             f"QA criteria (choose one only for agent_criterion, otherwise none):\n{crit}")},
     ], schema)
     topic = obj.get("topic") if isinstance(obj, dict) and obj.get("topic") in topics else "unsupported"
@@ -591,14 +636,19 @@ def execute_run(db: Session, run: m.InsightRun, llm: LLM | None, language: str =
                 raise InsightError("Turn on conversation analysis (Settings → Processing) to ask your own questions, "
                                    "or pick one of the suggested questions.")
             else:
-                stage("planning")
-                p = plan(llm, run.question, criteria)
-                run.topic = p["topic"]
-                params["plan_note"] = p["why"]
-                terms = named_terms(run.question)
-                params["restriction"] = p["restriction"] or (", ".join(terms) if terms else None)
-                if p["criterion_key"] and not params.get("criterion_key"):
-                    params["criterion_key"] = p["criterion_key"]
+                blocked = unanswerable_reason(run.question)
+                if blocked:
+                    run.topic = "unsupported"
+                    params["plan_note"] = f"The question {blocked}."
+                else:
+                    stage("planning")
+                    p = plan(llm, run.question, criteria)
+                    run.topic = p["topic"]
+                    params["plan_note"] = p["why"]
+                    terms = named_terms(run.question)
+                    params["restriction"] = p["restriction"] or (", ".join(terms) if terms else None)
+                    if p["criterion_key"] and not params.get("criterion_key"):
+                        params["criterion_key"] = p["criterion_key"]
         if "restriction" not in params and not preset_for(run.question):
             # Topic chosen by hand ("Adjust"): planning was skipped, but the answer still can't be narrowed
             # to a name in the question, so the same warning applies.
