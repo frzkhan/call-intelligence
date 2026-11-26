@@ -38,7 +38,11 @@ def call_summary(c: Call, speakers: list[Speaker] | None = None,
                  analysis: CallAnalysis | None = None) -> dict[str, Any]:
     latest = jobs_mod.latest_job(c)
     speakers = speakers or []
-    intent = ((analysis.result or {}).get("customer_intent") or {}).get("value") if analysis else None
+    result = analysis.result or {} if analysis else {}
+    intent = (result.get("customer_intent") or {}).get("value")
+    category = (result.get("call_category") or {}).get("value")
+    sentiment = (result.get("sentiment") or {}).get("customer")
+    escalation = (result.get("escalation") or {}).get("needed")
     return {
         "id": c.id, "original_filename": c.original_filename, "file_size": c.file_size,
         "duration_s": c.duration_s, "sample_rate": c.sample_rate, "channels": c.channels, "codec": c.codec,
@@ -51,7 +55,10 @@ def call_summary(c: Call, speakers: list[Speaker] | None = None,
         "roles_state": roles_state(speakers),
         "analysis_job": job_dict(jobs_mod.latest_job(c, m.ANALYZE)),
         "intent": intent,
-        "resolution_status": (analysis.result or {}).get("resolution_status") if analysis else None,
+        "category": category,
+        "sentiment": sentiment,
+        "escalation": escalation,
+        "resolution_status": result.get("resolution_status"),
     }
 
 

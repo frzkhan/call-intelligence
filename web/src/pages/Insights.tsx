@@ -74,7 +74,7 @@ export default function InsightsPage() {
       {a && (a.outdated > 0 || a.not_analysed > 0) && (
         <div className="banner info-banner">
           <span>
-            {a.outdated > 0 && `${a.outdated} of ${a.transcribed} calls were analysed before complaints, products, unmet requests and cancellations were tracked`}
+            {a.outdated > 0 && `${a.outdated} of ${a.transcribed} calls were analysed before the current fields (sentiment, call category, next steps) were tracked`}
             {a.outdated > 0 && a.not_analysed > 0 && "; "}
             {a.not_analysed > 0 && `${a.not_analysed} calls have no analysis yet`}. Those calls are left out of answers that need these details.
           </span>

@@ -127,6 +127,7 @@ function ScorecardCard({ sc, onEdit, onChange }: { sc: Scorecard; onEdit: () => 
 
 function Editor({ editing, onDone }: { editing: Editing; onDone: () => void }) {
   const [d, setD] = useState<ScorecardInput>(editing.draft);
+  const [preview, setPreview] = useState(false);
   const save = useMutation({
     mutationFn: () => (editing.id ? api.updateScorecard(editing.id, d) : api.createScorecard(d)),
     onSuccess: onDone,
@@ -211,6 +212,12 @@ function Editor({ editing, onDone }: { editing: Editing; onDone: () => void }) {
           <span className={`small ${total === 100 ? "muted" : "warn-text"}`}>Total weight {total}{total !== 100 && " (scores are shown as a percentage, so it doesn't have to be 100)"}</span>
         </div>
       </fieldset>
+      <div className="row">
+        <button type="button" className="quiet" onClick={() => setPreview(!preview)} aria-expanded={preview}>
+          {preview ? "Hide preview" : "Preview as a reviewer"}
+        </button>
+      </div>
+      {preview && <PreviewScorecard d={d} />}
       <label className="check"><input type="checkbox" checked={d.enabled} onChange={(e) => setD({ ...d, enabled: e.target.checked })} /> Score new calls automatically</label>
       <span className="hint">Each AI-judged criterion is one local-AI pass per applicable call. Code rules (disclosures, forbidden phrases, talk time) are checked instantly and cost nothing.</span>
       <ErrorText error={save.error} />
@@ -274,4 +281,38 @@ function describeRule(rule: Record<string, unknown> | null | undefined): string 
     case "monologue_max": return `no turn longer than ${r.max_s ?? 120}s`;
     default: return "not checked";
   }
+}
+
+function PreviewScorecard({ d }: { d: ScorecardInput }) {
+  const scope = [
+    d.target.teams.length ? `teams: ${d.target.teams.join(", ")}` : null,
+    d.target.directions.length ? `direction: ${d.target.directions.join(", ")}` : null,
+  ].filter(Boolean).join(" · ");
+  return (
+    <section className="preview-card" aria-label="Scorecard preview">
+      <div className="section-head">
+        <h3>{d.name || "Untitled scorecard"}</h3>
+        <span className="badge">{d.criteria.length} criteria</span>
+      </div>
+      {d.description && <p className="muted small">{d.description}</p>}
+      <p className="muted small">Applies to {scope || "every new call"}.</p>
+      <ul>
+        {d.criteria.map((c, i) => (
+          <li key={i}>
+            <div className="prev-head">
+              <strong>{c.name || "Unnamed criterion"}</strong>
+              <span className="num">{c.weight} pts</span>
+            </div>
+            {c.kind === "rule"
+              ? <p className="small">Checked by code: {describeRule(c.rule)}</p>
+              : c.instructions && <p className="small muted">{c.instructions}</p>}
+            <div className="prev-status">
+              {["pass", "partial", "fail", "not applicable", "uncertain"].map((s) => <span key={s} className="tag">{s}</span>)}
+            </div>
+          </li>
+        ))}
+      </ul>
+      <p className="note flush">This is how the criteria appear to a reviewer on a call. The AI's judgments, evidence and any override fill in during scoring.</p>
+    </section>
+  );
 }

@@ -38,7 +38,7 @@ def test_validate_keeps_only_supported_points():
 
 
 def test_context_is_sized_from_transcript_and_refuses_overflow():
-    assert an.context_for(1000, 32768) == 8192
+    assert an.context_for(1000, 32768) == 10240
     assert an.context_for(20000, 32768) >= 20000 + an.OUTPUT_TOKENS
     with pytest.raises(AnalysisError, match="too long"):
         an.context_for(40000, 32768)
@@ -182,3 +182,25 @@ def test_no_analysis_without_transcript(db, tone):
     call = ingest_file(db, tone(), "a.wav", import_method="upload").call
     with pytest.raises(jobs.JobStateError):
         jobs.enqueue_analysis(db, call)
+
+
+def test_validate_new_fields_require_evidence():
+    raw = {
+        "call_category": {"value": "billing", "evidence_lines": [2]},
+        "sentiment": {"customer": "frustrated", "agent": "neutral", "evidence_lines": [3]},
+        "next_steps": [{"text": "Callback tomorrow", "evidence_lines": [4]}],
+        "commitments": [{"text": "Free month", "evidence_lines": [4]}],
+        "escalation": {"needed": "yes", "reason": "policy exception", "evidence_lines": [5]},
+    }
+    r = validate(raw, n_lines=6, labels=LABELS)
+    assert r["call_category"] == {"value": "billing", "evidence": [1]}
+    assert r["sentiment"] == {"customer": "frustrated", "agent": "neutral", "evidence": [2]}
+    assert r["next_steps"] == [{"text": "Callback tomorrow", "evidence": [3]}]
+    assert r["commitments"] == [{"text": "Free month", "evidence": [3]}]
+    assert r["escalation"] == {"needed": "yes", "reason": "policy exception", "evidence": [4]}
+
+    bare = validate({"call_category": {"value": "billing"}, "sentiment": {"customer": "frustrated"},
+                     "escalation": {"needed": "yes"}}, n_lines=6, labels=LABELS)
+    assert bare["call_category"]["value"] is None
+    assert bare["sentiment"]["customer"] == "unknown"
+    assert bare["escalation"]["needed"] == "unknown"

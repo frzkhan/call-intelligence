@@ -353,6 +353,18 @@ class CallFlag(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class CallNote(Base):
+    """A reviewer's note on a call. Free text, with authorship, kept separate from AI output."""
+
+    __tablename__ = "call_notes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    call_id: Mapped[int] = mapped_column(ForeignKey("calls.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    username: Mapped[str | None] = mapped_column(String(80))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class CoachingTask(Base):
     """A specific thing to work on with an agent, created from a failed criterion or by hand."""
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AudioLines, ClipboardCheck, Gauge, Lightbulb, Menu, PhoneCall, Search, Settings as SettingsIcon, ShieldAlert, UserRound, Users, X } from "lucide-react";
+import { AudioLines, ClipboardCheck, Gauge, LayoutDashboard, Lightbulb, Menu, PhoneCall, Search, Settings as SettingsIcon, ShieldAlert, UserRound, Users, X } from "lucide-react";
 import { api } from "./api";
 import { AuthGate, useAccess, UserMenu } from "./auth";
 import { useJobEvents } from "./events";
@@ -9,6 +9,7 @@ import AgentsPage, { AgentDetailPage } from "./pages/Agents";
 import CallsPage from "./pages/Calls";
 import CallDetailPage from "./pages/CallDetail";
 import InsightsPage from "./pages/Insights";
+import OverviewPage from "./pages/Overview";
 import ReportsPage from "./pages/Reports";
 import ReviewPage from "./pages/Review";
 import ScorecardsPage from "./pages/Scorecards";
@@ -38,6 +39,7 @@ function Shell() {
           <button className="icon-btn nav-close" onClick={() => setOpen(false)} aria-label="Close menu"><X size={18} /></button>
         </div>
         <nav className="nav">
+          {manage && <NavLink to="/overview"><LayoutDashboard size={16} /> Overview</NavLink>}
           <NavLink to="/" end className={({ isActive }) => (isActive || loc.pathname.startsWith("/calls") ? "active" : "")}>
             <PhoneCall size={16} /> {agent ? "My calls" : "Calls"}
           </NavLink>
@@ -70,6 +72,7 @@ function Shell() {
         <main>
           <Routes>
             <Route path="/" element={<CallsPage />} />
+            <Route path="/overview" element={manage ? <OverviewPage /> : <Navigate to="/" replace />} />
             <Route path="/calls/:id" element={<CallDetailPage />} />
             <Route path="/review" element={manage ? <ReviewPage /> : <Navigate to="/" replace />} />
             <Route path="/reports" element={manage ? <ReportsPage /> : <Navigate to="/" replace />} />

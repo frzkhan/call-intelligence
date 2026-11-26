@@ -80,6 +80,12 @@ def build(db, now: datetime | None = None, n: int = 40) -> dict:
             "unmet_requests": [{"text": UNMET[i % 3], "evidence": [4]}] if i % 6 == 0 else [],
             "cancellation": ({"wants_to_cancel": "yes", "reason": CANCEL[i % 3], "evidence": [5]} if i % 8 == 0
                              else {"wants_to_cancel": "no", "reason": None, "evidence": []}),
+            "call_category": {"value": {"speed": "technical", "drops": "technical",
+                                        "billing": "billing", "sim": "support"}[g], "evidence": [1]},
+            "sentiment": {"customer": "frustrated" if g == "drops" else "neutral", "agent": "neutral",
+                          "evidence": [1]},
+            "next_steps": [], "commitments": [],
+            "escalation": {"needed": "no", "reason": None, "evidence": []},
         }
         if has_complaint:
             truth["complaint_group"][call.id] = g

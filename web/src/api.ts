@@ -90,6 +90,9 @@ export interface CallSummary {
   roles_state: "none" | "partial" | "suggested" | "confirmed";
   analysis_job: Job | null;
   intent: string | null;
+  category: string | null;
+  sentiment: string | null;
+  escalation: "yes" | "no" | "unknown" | null;
   resolution_status: Resolution | null;
   qa_summary?: { scorecard_id: number; name: string; pct: number | null; auto: boolean }[];
   flags?: Flag[];
@@ -178,7 +181,14 @@ export interface AnalysisResult {
   objections: (Finding & { raised_by: string; handled: Answered })[];
   unresolved_issues: Finding[];
   resolution_status: Resolution;
+  call_category?: { value: string | null; evidence: number[] };
+  sentiment?: { customer: "positive" | "neutral" | "negative" | "frustrated" | "unknown"; agent: string; evidence: number[] };
+  next_steps?: Finding[];
+  commitments?: Finding[];
+  escalation?: { needed: "yes" | "no" | "unknown"; reason: string | null; evidence: number[] };
 }
+
+export interface CallNote { id: number; text: string; username: string | null; created_at: string }
 
 export interface Analysis {
   id: number;
@@ -233,6 +243,7 @@ export interface CallDetail extends CallSummary {
   qa: QaEntry[];
   flags: Flag[];
   legal_hold: boolean;
+  notes: CallNote[];
 }
 
 export interface AnalysisSettings {
@@ -311,12 +322,29 @@ export interface AgentDetail {
   recent: { id: number; filename: string; imported_at: string; duration_s: number | null; intent: string | null;
     resolution_status: Resolution | null; scores: { scorecard_id: number; name: string; pct: number | null }[] }[];
   coaching: CoachingTask[];
+  flags: { type: string; label: string; count: number }[];
 }
 export interface People {
   agent_ref?: string | null;
   team_ref?: string | null;
   direction?: "inbound" | "outbound" | null;
   legal_hold?: boolean | null;
+}
+
+export interface OverviewTotals {
+  calls: number; duration_s: number; avg_duration_s: number | null;
+  scored: number; avg_pct: number | null; scorecard: { id: number; name: string } | null;
+  analysed: number; resolved_pct: number | null; to_review: number; high_flags: number; failed: number;
+}
+export interface Overview {
+  window: WindowInfo;
+  totals: OverviewTotals;
+  trend: TrendPoint[];
+  categories: { key: string; calls: number }[];
+  sentiments: Record<string, number>;
+  teams: { team: string; calls: number; agents: number; avg_pct: number | null }[];
+  recent: { id: number; filename: string; imported_at: string; agent_ref: string | null; team_ref: string | null;
+    category: string | null; sentiment: string | null; pct: number | null; flags: number; needs_review: boolean }[];
 }
 
 export type UserRole = "admin" | "manager" | "agent";
@@ -448,6 +476,9 @@ export const api = {
     request<{ id: number }>(`/api/criterion-evaluations/${itemId}/review`, json("POST", body)),
   calibration: (window: string) => request<Calibration>(`/api/calibration?window=${encodeURIComponent(window)}`),
   reports: (window: string) => request<Reports>(`/api/reports/overview?window=${encodeURIComponent(window)}`),
+  overview: (window: string) => request<Overview>(`/api/overview?window=${encodeURIComponent(window)}`),
+  addNote: (callId: number, text: string) => request<CallNote>(`/api/calls/${callId}/notes`, json("POST", { text })),
+  deleteNote: (noteId: number) => request<void>(`/api/notes/${noteId}`, { method: "DELETE" }),
   search: (q: string, expand = false) =>
     request<SearchResult>(`/api/search?q=${encodeURIComponent(q)}${expand ? "&expand=true" : ""}`),
 

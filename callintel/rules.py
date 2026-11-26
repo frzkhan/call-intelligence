@@ -56,10 +56,13 @@ def _agent_ids(lines: list[Line]) -> set[int]:
 
 
 def detect_flags(lines: list[Line], duration_s: float | None, talk_stats: dict[str, Any] | None,
-                 policies: FlagSettings, resolution_status: str | None = None) -> list[Finding]:
+                 policies: FlagSettings, resolution_status: str | None = None,
+                 analysis: dict[str, Any] | None = None) -> list[Finding]:
     """Risk/compliance flags for one call. Never a finding of misconduct: a review prompt."""
     if not policies.enabled or not lines:
         return []
+    analysis = analysis or {}
+    resolution_status = resolution_status or analysis.get("resolution_status")
     out: list[Finding] = []
 
     cancel = _hits(lines, policies.cancel_terms, "customer")
@@ -92,6 +95,30 @@ def detect_flags(lines: list[Line], duration_s: float | None, talk_stats: dict[s
         out.append(Finding("unresolved", "medium",
                            "The AI summary marks this call as unresolved.", [], "medium"))
 
+    sentiment = analysis.get("sentiment") or {}
+    if sentiment.get("customer") == "frustrated":
+        out.append(Finding("customer_frustration", "high",
+                           "The customer sounds frustrated (anger, threats to leave, repeated complaints).",
+                           sentiment.get("evidence") or [], "medium"))
+
+    escalation = analysis.get("escalation") or {}
+    if escalation.get("needed") == "yes":
+        why = escalation.get("reason") or "This call looks like it needed a supervisor or another team."
+        out.append(Finding("escalation_needed", "high", str(why),
+                           escalation.get("evidence") or [], "medium"))
+
+    if resolution_status in ("unresolved", "partially_resolved") and not analysis.get("next_steps"):
+        out.append(Finding("no_next_step", "medium",
+                           "The call ends without a concrete next step (callback, visit or follow-up).",
+                           [], "medium"))
+
+    commitments = analysis.get("commitments") or []
+    if commitments:
+        first = commitments[0]
+        out.append(Finding("commitment_made", "low",
+                           "The agent made a commitment; check it was authorised: " + str(first.get("text", ""))[:160],
+                           first.get("evidence") or [], "medium"))
+
     if talk_stats and duration_s and duration_s >= 60:
         agents = _agent_ids(lines)
         for sp in talk_stats.get("speakers", []):
@@ -119,6 +146,20 @@ def detect_flags(lines: list[Line], duration_s: float | None, talk_stats: dict[s
 
 
 RULE_TYPES = ("keyword_present", "keyword_absent", "talk_ratio_max", "monologue_max")
+
+FLAG_LABELS = {
+    "cancellation": "Customer may cancel",
+    "supervisor_request": "Supervisor requested",
+    "unauthorised_promise": "Possible unauthorised promise",
+    "missing_disclosure": "Required phrase not heard",
+    "unresolved": "Left unresolved",
+    "agent_talk_ratio": "Agent talked too much",
+    "long_monologue": "Long monologue",
+    "customer_frustration": "Customer sounded frustrated",
+    "escalation_needed": "Should be escalated",
+    "no_next_step": "No clear next step",
+    "commitment_made": "Commitment made",
+}
 
 
 def evaluate_rule(rule: dict[str, Any] | None, lines: list[Line], duration_s: float | None,

@@ -240,6 +240,20 @@ export function AgentDetailPage() {
             </section>
           )}
 
+          {d.flags.length > 0 && (
+            <section className="card">
+              <div className="card-head compact">
+                <h2>Most common flags</h2>
+                <span className="muted small">open flags in this period</span>
+              </div>
+              <ul className="flag-summary">
+                {d.flags.map((f) => (
+                  <li key={f.type}><span>{f.label}</span><span className="badge warn">{f.count}</span></li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           <section className="card table-card">
             <div className="card-head compact"><h2>Calls</h2><span className="muted small">{d.recent.length} in {d.window.label.toLowerCase()}</span></div>
             <div className="table-wrap">

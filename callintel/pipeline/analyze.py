@@ -17,8 +17,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
-PROMPT_VERSION = "5"  # v5 adds products, complaints, unmet requests, cancellation (for insights)
-OUTPUT_TOKENS = 6144  # a 17-minute call used ~3k with the v5 fields
+PROMPT_VERSION = "6"  # v6 adds sentiment, category, next steps, commitments and escalation
+OUTPUT_TOKENS = 7168
 CHARS_PER_TOKEN_FLOOR = 1.0  # measured ~1.4 chars/token for Urdu, ~4 for English: 1.0 never underestimates
 PROMPT_OVERHEAD_TOKENS = 1000
 MAX_ITEMS = 25
@@ -28,6 +28,10 @@ ROLES = ("agent", "customer", "other", "unknown")
 BASIS = ("explicit", "inferred", "unknown")
 ANSWERED = ("yes", "no", "partly", "unknown")
 RESOLUTION = ("resolved", "partially_resolved", "unresolved", "unknown", "not_applicable")
+SENTIMENT = ("positive", "neutral", "negative", "frustrated", "unknown")
+AGENT_SENTIMENT = ("positive", "neutral", "negative", "unknown")
+CATEGORIES = ("support", "complaint", "billing", "technical", "sales", "cancellation", "information", "other", "unknown")
+ESCALATION = ("yes", "no", "unknown")
 
 
 class AnalysisError(Exception):
@@ -82,6 +86,15 @@ SCHEMA: dict[str, Any] = _obj({
     "unmet_requests": {"type": "array", "items": _finding()},
     "cancellation": _obj({"wants_to_cancel": {"type": "string", "enum": ["yes", "no", "unknown"]},
                           "reason": {"type": "string"}, "evidence_lines": _EVIDENCE}),
+    "call_category": _obj({"value": {"type": "string", "enum": list(CATEGORIES)},
+                           "evidence_lines": _EVIDENCE}),
+    "sentiment": _obj({"customer": {"type": "string", "enum": list(SENTIMENT)},
+                       "agent": {"type": "string", "enum": list(AGENT_SENTIMENT)},
+                       "evidence_lines": _EVIDENCE}),
+    "next_steps": {"type": "array", "items": _finding()},
+    "commitments": {"type": "array", "items": _finding()},
+    "escalation": _obj({"needed": {"type": "string", "enum": list(ESCALATION)},
+                        "reason": {"type": "string"}, "evidence_lines": _EVIDENCE}),
 })
 CANCEL = ("yes", "no", "unknown")
 
@@ -128,6 +141,19 @@ questions, objections and issues: paraphrase them briefly in {lang}, don't copy 
   isn't available. Empty list if none.
 - cancellation: wants_to_cancel "yes" only if the customer says they want to cancel, close, port
   out or stop using the service; reason: why, in a few words ("" if no).
+- call_category: the customer's main reason for calling, one of support, complaint, billing,
+  technical, sales, cancellation, information, other. Use "unknown" only if the transcript can't show it.
+- sentiment: the customer's overall tone (positive, neutral, negative, frustrated) and the agent's
+  tone (positive, neutral, negative). Use "unknown" when the transcript is too clipped or garbled to tell.
+  "frustrated" means anger, raised-voice wording, threats to leave, or repeated complaints, not just a
+  neutral description of a fault.
+- next_steps: concrete actions agreed for after the call (callback, technician visit, follow-up,
+  customer will try something). Empty list if there are none.
+- commitments: promises the agent made (a discount, refund, free service, deadline, guarantee).
+  Empty list if none.
+- escalation: needed "yes" only if this call should go to a supervisor or another team (unresolved
+  serious issue, policy exception, repeated failure); reason in a few words. Otherwise "no", or
+  "unknown" if the outcome is unclear.
 - evidence_lines: the line numbers that show each point. Every point needs at least one.
 
 Never invent facts, names, numbers or outcomes that are not in the transcript. If the transcript
@@ -226,6 +252,11 @@ def validate(obj: Any, n_lines: int, labels: set[str]) -> dict[str, Any]:
                        for it in items("complaints") if (f := _one_finding(it, n_lines))],
         "unmet_requests": [f for it in items("unmet_requests") if (f := _one_finding(it, n_lines))],
         "cancellation": _cancellation(obj.get("cancellation"), n_lines),
+        "call_category": _category(obj.get("call_category"), n_lines),
+        "sentiment": _sentiment(obj.get("sentiment"), n_lines),
+        "next_steps": [f for it in items("next_steps") if (f := _one_finding(it, n_lines))],
+        "commitments": [f for it in items("commitments") if (f := _one_finding(it, n_lines))],
+        "escalation": _escalation(obj.get("escalation"), n_lines),
     }
 
 
@@ -242,6 +273,34 @@ def _cancellation(raw: Any, n_lines: int) -> dict[str, Any]:
     if wants == "yes" and not ev:
         wants = "unknown"  # a cancellation claim must point at a line
     return {"wants_to_cancel": wants, "reason": reason if wants == "yes" else None, "evidence": ev}
+
+
+def _category(raw: Any, n_lines: int) -> dict[str, Any]:
+    """Category drives filters, so it is dropped unless the model cited a line for it."""
+    raw = raw if isinstance(raw, dict) else {}
+    value = _enum(raw.get("value"), CATEGORIES)
+    ev = _evidence(raw.get("evidence_lines"), n_lines)
+    return {"value": value if value != "unknown" and ev else None, "evidence": ev}
+
+
+def _sentiment(raw: Any, n_lines: int) -> dict[str, Any]:
+    """Customer tone. 'frustrated' is only kept with a cited line, because it raises a flag."""
+    raw = raw if isinstance(raw, dict) else {}
+    ev = _evidence(raw.get("evidence_lines"), n_lines)
+    customer = _enum(raw.get("customer"), SENTIMENT)
+    if customer == "frustrated" and not ev:
+        customer = "unknown"
+    return {"customer": customer, "agent": _enum(raw.get("agent"), AGENT_SENTIMENT), "evidence": ev}
+
+
+def _escalation(raw: Any, n_lines: int) -> dict[str, Any]:
+    raw = raw if isinstance(raw, dict) else {}
+    needed = _enum(raw.get("needed"), ESCALATION)
+    ev = _evidence(raw.get("evidence_lines"), n_lines)
+    if needed == "yes" and not ev:
+        needed = "unknown"
+    reason = _text(raw.get("reason")) or None
+    return {"needed": needed, "reason": reason if needed == "yes" else None, "evidence": ev}
 
 
 # -- Ollama -----------------------------------------------------------------------------------------

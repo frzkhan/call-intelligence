@@ -17,6 +17,7 @@ from callintel.api import (
     events,
     export_api,
     insights_api,
+    overview_api,
     qa,
     reports_api,
     review_api,
@@ -78,6 +79,7 @@ def create_app(start_worker: bool = False, start_scanner: bool = False, start_in
     app.include_router(qa.router, dependencies=signed_in)
     app.include_router(insights_api.router, dependencies=[Depends(auth.require_manager)])
     app.include_router(agents_api.router, dependencies=signed_in)
+    app.include_router(overview_api.router, dependencies=signed_in)
     app.include_router(review_api.router, dependencies=signed_in)
     app.include_router(reports_api.router, dependencies=signed_in)
     app.include_router(search_api.router, dependencies=signed_in)

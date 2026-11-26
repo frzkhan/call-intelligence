@@ -20,8 +20,10 @@ from callintel.insights import WINDOWS, window_bounds
 from callintel.metrics import talk_stats
 from callintel.models import (
     Call,
+    CallAnalysis,
     CallEvaluation,
     CallFlag,
+    CallNote,
     CallReview,
     CoachingTask,
     CriterionEvaluation,
@@ -35,15 +37,7 @@ from callintel.settings import get_policies
 router = APIRouter(prefix="/api")
 DB = Annotated[Session, Depends(get_db)]
 
-FLAG_LABEL = {
-    "cancellation": "Customer may cancel",
-    "supervisor_request": "Supervisor requested",
-    "unauthorised_promise": "Possible unauthorised promise",
-    "missing_disclosure": "Required phrase not heard",
-    "unresolved": "Left unresolved",
-    "agent_talk_ratio": "Agent talked too much",
-    "long_monologue": "Long monologue",
-}
+FLAG_LABEL = rules.FLAG_LABELS
 SEVERITY_RANK = {"high": 3, "medium": 2, "low": 1}
 
 
@@ -94,7 +88,10 @@ def refresh_flags(call_id: int, db: DB, _: Manager):
                         role=by_id[s.speaker_id].role if s.speaker_id in by_id else "unknown",
                         speaker=by_id[s.speaker_id].label if s.speaker_id in by_id else "UNKNOWN",
                         speaker_id=s.speaker_id) for s in segments]
-    for f in rules.detect_flags(lines, call.duration_s, stats, pol):
+    analysis = db.scalar(select(CallAnalysis).where(CallAnalysis.transcript_job_id == call.current_job_id)
+                         .order_by(CallAnalysis.id.desc()).limit(1))
+    for f in rules.detect_flags(lines, call.duration_s, stats, pol,
+                                analysis=analysis.result if analysis else None):
         db.add(CallFlag(call_id=call.id, job_id=call.current_job_id, type=f.type, severity=f.severity,
                         explanation=f.explanation, evidence=f.evidence, confidence=f.confidence, source="rule"))
     db.commit()
@@ -137,6 +134,52 @@ def review_queue(db: DB, user: Manager, window: str = "last_90", limit: int = 10
     out.sort(key=lambda r: (-SEVERITY_RANK.get(r["severity"] or "", 0), "Voices not identified" not in r["reasons"],
                             r["imported_at"]))
     return {"window": {"key": window, "label": label}, "total": len(out), "items": out[:limit]}
+
+
+# --- call notes ----------------------------------------------------------------------------------
+
+class NoteIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+def _note_dict(n: CallNote) -> dict:
+    return {"id": n.id, "call_id": n.call_id, "text": n.text, "username": n.username,
+            "created_at": iso(n.created_at)}
+
+
+def _visible_call(db: Session, call_id: int, user) -> Call:
+    call = db.get(Call, call_id)
+    if not call or not auth.can_see_call(user, call):
+        raise HTTPException(404, "Call not found")
+    return call
+
+
+@router.get("/calls/{call_id}/notes")
+def list_notes(call_id: int, db: DB, user: AnyUser):
+    _visible_call(db, call_id, user)
+    return [_note_dict(n) for n in db.scalars(select(CallNote).where(CallNote.call_id == call_id)
+                                              .order_by(CallNote.id))]
+
+
+@router.post("/calls/{call_id}/notes", status_code=201)
+def add_note(call_id: int, body: NoteIn, db: DB, user: Manager, request: Request):
+    call = _visible_call(db, call_id, user)
+    note = CallNote(call_id=call.id, user_id=user.id, username=user.username, text=body.text.strip())
+    db.add(note)
+    db.flush()
+    auth.record(db, request, "note_added", target=f"call:{call.id}", note=note.id)
+    db.commit()
+    return _note_dict(note)
+
+
+@router.delete("/notes/{note_id}", status_code=204)
+def delete_note(note_id: int, db: DB, _: Manager, request: Request):
+    note = db.get(CallNote, note_id)
+    if not note:
+        raise HTTPException(404, "Note not found")
+    auth.record(db, request, "note_removed", target=f"call:{note.call_id}", note=note.id)
+    db.delete(note)
+    db.commit()
 
 
 # --- coaching ------------------------------------------------------------------------------------

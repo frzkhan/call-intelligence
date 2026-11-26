@@ -233,6 +233,7 @@ main { width: 100%; max-width: 1400px; margin: 0 auto; padding: 26px 34px 64px; 
 .crumbs a:hover { color: var(--text); }
 .crumbs svg { color: var(--subtle); }
 .file-title { display: flex; align-items: center; gap: 10px; word-break: break-word; }
+.file-title .badge { margin-left: 2px; }
 .title-icon { color: var(--muted); flex: none; }
 .meta-chips { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); font-size: 12.5px; }
 .meta-chips li { display: inline-flex; align-items: center; gap: 6px; }
@@ -865,11 +866,16 @@ a.stat { text-decoration: none; color: inherit; }
 .stat-link:hover { background: var(--surface-hover, color-mix(in srgb, var(--surface) 88%, var(--text) 4%)); }
 
 .button-like {
-  display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 13px; font-weight: 500;
-  padding: 7px 12px; border-radius: var(--radius-sm, 7px); border: 1px solid var(--border-strong);
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 13px; font: inherit; font-size: 13px; font-weight: 600;
+  border-radius: var(--radius-sm, 7px); border: 1px solid var(--border-strong);
   background: var(--surface); color: var(--text); text-decoration: none; cursor: pointer;
 }
 .button-like:hover { border-color: var(--muted); }
+/* A menu summary dressed as a quiet button must match a real quiet button exactly. */
+.button-like.quiet { background: transparent; color: var(--text-2); }
+.button-like.quiet:hover { background: var(--surface-2); border-color: var(--text-2); color: var(--text); }
+.button-like.sm { height: 27px; padding: 0 10px; font-size: 12px; }
 
 .menu { position: relative; }
 .menu > summary { list-style: none; cursor: pointer; }
@@ -935,3 +941,50 @@ a.stat { text-decoration: none; color: inherit; }
 .ask-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: -4px; }
 .rule-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 6px 0 2px; }
 .qa-actions { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-top: 6px; }
+
+/* --- Manager's daily loop: overview, notes, category tags, preview -------------------------- */
+
+.intent-tags { display: flex; gap: 4px; flex-wrap: wrap; margin: 4px 0; }
+
+.mini-trend { padding: 6px 16px 0; }
+.mini-trend svg { width: 100%; height: 140px; display: block; }
+.mini-trend .grid line { stroke: var(--border); }
+.mini-trend .line-agent { fill: none; stroke: var(--accent-text); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.mini-trend .dot-agent { fill: var(--accent-text); stroke: var(--surface); stroke-width: 2; }
+.mini-trend-labels { display: flex; justify-content: space-between; color: var(--muted); font-size: 11.5px; padding: 0 16px 14px; }
+
+.overview-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 980px) { .overview-columns { grid-template-columns: 1fr; } }
+
+.cat-list { list-style: none; margin: 0; padding: 4px 18px 10px; display: flex; flex-direction: column; gap: 8px; }
+.cat-list li { display: grid; grid-template-columns: 110px minmax(0, 1fr) 32px; align-items: center; gap: 10px; font-size: 12.5px; }
+.cat-name { text-transform: capitalize; }
+.cat-track { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+.cat-track span { display: block; height: 100%; background: var(--accent-text); }
+.cat-count { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sentiment-line { padding: 0 18px 14px; }
+
+.notes-card { margin-top: 16px; }
+.notes { list-style: none; margin: 0; padding: 4px 18px 8px; display: flex; flex-direction: column; gap: 10px; }
+.notes li { border-left: 2px solid var(--border-strong); padding-left: 10px; }
+.notes p { margin: 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+.notes-empty { padding: 0 18px 12px; }
+.note-meta { display: flex; gap: 10px; align-items: center; margin-top: 3px; flex-wrap: wrap; }
+/* The global form rule is a column; a note is one row: textarea grows, button stays put. */
+.note-form { display: flex; flex-direction: row; gap: 8px; padding: 0 18px 16px; align-items: flex-start; }
+.note-form textarea { flex: 1 1 auto; width: 100%; min-height: 58px; }
+.note-form button { flex: none; }
+@media (max-width: 600px) {
+  .note-form { flex-direction: column; }
+  .note-form button { width: 100%; }
+}
+
+.flag-summary { list-style: none; margin: 0; padding: 4px 18px 16px; display: flex; flex-direction: column; gap: 8px; }
+.flag-summary li { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }
+
+.preview-card { border: 1px dashed var(--border-strong); border-radius: var(--radius); padding: 14px 16px; background: color-mix(in srgb, var(--surface) 92%, var(--text) 2%); }
+.preview-card ul { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.preview-card li { border-left: 2px solid var(--border-strong); padding-left: 10px; }
+.prev-head { display: flex; justify-content: space-between; gap: 10px; }
+.prev-head .num { color: var(--muted); }
+.prev-status { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; opacity: .7; }

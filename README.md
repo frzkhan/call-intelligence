@@ -4,9 +4,14 @@ Import customer-call recordings, transcribe them (Urdu, English, mixed), separat
 and review them with click-to-seek playback. Everything runs and is stored on this computer;
 processing never contacts the internet. Product brief: `local_first_call_intelligence_mvp.md`.
 
+![Manager overview: calls, average QA, weekly score trend, what calls are about, teams and recent calls](docs/manager-overview.png)
+
+*Manager overview (demo data).*
+
 **Status:** import (upload and watched folder), queue, transcription, diarization, alignment,
 transcript review with click-to-seek, speaker roles and names, and conversation analysis by a local LLM
-(summary, customer intent, reason for calling, questions, objections, unresolved issues, outcome)
+(summary, customer intent, reason for calling, questions, objections, unresolved issues, outcome,
+sentiment, call category, next steps, commitments, escalation)
 with clickable evidence, plus talk-time distribution, and QA scorecards (your own weighted
 criteria, scored per call by the local LLM with evidence, confidence, "not applicable", and
 manager overrides), and agent/team reports (score per scorecard against the team, weekly trend, criteria
@@ -14,13 +19,15 @@ most often missed, calls). Agents and teams are set at import, by a watched fold
 team per folder), or by hand on a call or several calls at once.
 
 Around that: **risk flags** from deterministic rules (cancellation, supervisor request, promise/discount
-language, missing required disclosure, talk-time and monologue limits) with a **review queue** of flagged
-calls and unidentified voices; **scorecard targeting** by team and call direction; **code-rule criteria**
+language, missing required disclosure, customer frustration, escalation, no clear next step, commitment
+made, talk-time and monologue limits) with a **review queue** of flagged calls and unidentified voices;
+**scorecard targeting** by team and call direction; **code-rule criteria**
 (phrases present/absent, talk ratio, turn length) that are scored without the LLM; **coaching tasks**
 created from a failed criterion; **calibration** (an independent reviewer judgment per criterion and
-agreement with the AI); **full-text transcript search** (Urdu/Arabic spelling variants folded; multi-word
+agreement with the AI); **reviewer notes** on a call; **full-text transcript search** (Urdu/Arabic spelling variants folded; multi-word
 queries fall back to either word; file and agent names matched too; an optional "try Urdu meanings" step
-asks the local model for Urdu terms when an English query finds nothing); **reports**
+asks the local model for Urdu terms when an English query finds nothing); an **Overview** page (headline
+numbers, score trend, what calls are about, teams, recent calls); **reports**
 (criterion × agent pass rates, outcomes by reason for calling); **exports** (CSV for calls, evaluations
 and activity; TXT/SRT/VTT/JSON transcripts with personal data masked; original recordings); **retention**
 policies with legal hold; a local **backup** download; and **stereo channel attribution** for two-channel
@@ -103,7 +110,11 @@ The Settings page shows whether each model is installed.
   subclass `AudioSourceConnector` (`scan()` + `open_local()`) and register it in `registry.py`.
   Every source goes through the same `ingest_file()`.
 - `callintel/pipeline/analyze.py`: the LLM step. It cites transcript line numbers; code drops
-  anything that doesn't point at a real line. The context window is sized from the transcript and
+  anything that doesn't point at a real line. Output includes summary, intent, reason, questions,
+  objections, unresolved issues, products, complaints, unmet requests, cancellation, call category,
+  customer/agent sentiment, next steps, commitments and escalation. Category and frustrated sentiment
+  are dropped without a cited line because they drive filters and flags.
+  The context window is sized from the transcript and
   a call that doesn't fit is refused (Ollama would otherwise silently drop part of it).
   Analysis is a separate job kind, so an LLM failure never marks a good transcript as failed.
   When nobody has set roles, its agent/customer guess is applied as a suggestion to confirm.
@@ -128,11 +139,12 @@ The Settings page shows whether each model is installed.
   LLM switched off; its terms and limits are edited in Settings → Policies.
 - `callintel/redact.py`: masks emails, phone/card/ID numbers in text exports (a safety net, not a
   guarantee — check an export before sending it outside the company).
+- `callintel/overview.py`: the Overview page's aggregates (headline score, trend, categories, teams,
+  review count), computed in code from stored calls, evaluations and analyses.
 - `callintel/api/export_api.py`, `search_api.py`, `review_api.py`, `reports_api.py`: CSV/transcript/audio
-  exports, FTS5 transcript search, flags + review queue + coaching + calibration, and the report
+  exports, FTS5 transcript search, flags + review queue + notes + coaching + calibration, and the report
   breakdowns. Exports use the same call scoping as the rest of the API and are written to the activity log.
-- `web/src/pages/Review.tsx`, `Search.tsx`, `Reports.tsx`: the manager surfaces added alongside the
-  existing pages.
+- `web/src/pages/Overview.tsx`, `Review.tsx`, `Search.tsx`, `Reports.tsx`: the manager surfaces.
 - `callintel/maintenance.py`: hourly retention purge (audio first, then transcripts), never touching a
   call on legal hold; every purge is audited.
 - `callintel/jobs.py`: explicit job states. Restart-safe: interrupted jobs are requeued on start.

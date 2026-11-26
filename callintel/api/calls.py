@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, selectinload
 from callintel import auth, config, jobs, scorecards
 from callintel import models as m
 from callintel.api.qa import latest_evaluations, qa_for_call
-from callintel.api.serialize import analysis_dict, call_summary, flag_dict, job_dict, roles_state, segment_dict, speaker_dict
+from callintel.api.serialize import analysis_dict, call_summary, flag_dict, iso, job_dict, roles_state, segment_dict, speaker_dict
 from callintel.auth import AnyUser, Manager
 from callintel.db import get_db
 from callintel.ingest import IngestError, ingest_file
@@ -25,6 +25,7 @@ from callintel.models import (
     Call,
     CallAnalysis,
     CallFlag,
+    CallNote,
     ProcessingJob,
     Scorecard,
     ScorecardVersion,
@@ -116,6 +117,7 @@ def list_calls(db: DB, user: AnyUser, status: str | None = None, q: str | None =
                agent: str | None = None, team: str | None = None, direction: str | None = None,
                date_from: str | None = None, date_to: str | None = None,
                min_score: float | None = None, max_score: float | None = None,
+               category: str | None = None, sentiment: str | None = None,
                flag: str | None = None, needs_review: bool = False, sort: str = "newest",
                limit: int = 200, offset: int = 0):
     stmt = select(Call).options(selectinload(Call.jobs)).order_by(Call.imported_at.desc(), Call.id.desc())
@@ -169,6 +171,10 @@ def list_calls(db: DB, user: AnyUser, status: str | None = None, q: str | None =
 
     if status:
         rows = [r for r in rows if r["status"] == status]
+    if category:
+        rows = [r for r in rows if r["category"] == category]
+    if sentiment:
+        rows = [r for r in rows if r["sentiment"] == sentiment]
     if flag:
         rows = [r for r in rows if any(f["severity"] == flag for f in r["flags"])]
     if needs_review:
@@ -187,6 +193,8 @@ def list_calls(db: DB, user: AnyUser, status: str | None = None, q: str | None =
         rows.sort(key=lambda r: (next((q["pct"] for q in r["qa_summary"] if q["pct"] is not None), 101), r["id"]))
     elif sort == "duration":
         rows.sort(key=lambda r: -(r["duration_s"] or 0))
+    elif sort == "flags":
+        rows.sort(key=lambda r: (-(r["flag_count"] or 0), r["id"]))
     total = len(rows)
     return {"total": total, "items": rows[offset:offset + limit]}
 
@@ -288,6 +296,7 @@ def get_call(call_id: int, db: DB, user: AnyUser, request: Request, job_id: int 
                             .order_by(TranscriptWord.segment_id, TranscriptWord.idx)):
             words_by_seg.setdefault(w.segment_id, []).append(w)
     flags = db.scalars(select(CallFlag).where(CallFlag.call_id == call.id).order_by(CallFlag.id)).all()
+    notes = db.scalars(select(CallNote).where(CallNote.call_id == call.id).order_by(CallNote.id)).all()
     full_cfg = user.role != "agent"
     return {
         **call_summary(call, list(speakers) if jid == call.current_job_id else None, analysis),
@@ -302,6 +311,8 @@ def get_call(call_id: int, db: DB, user: AnyUser, request: Request, job_id: int 
         "speakers": [speaker_dict(s) for s in speakers],
         "segments": [segment_dict(s, words_by_seg.get(s.id) if words else None) for s in segments],
         "flags": [flag_dict(f) for f in flags],
+        "notes": [{"id": n.id, "text": n.text, "username": n.username, "created_at": iso(n.created_at)}
+                  for n in notes],
     }
 
 

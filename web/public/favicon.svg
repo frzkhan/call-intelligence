@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Call Intelligence">
+  <rect width="64" height="64" rx="14" fill="#c9a24a"/>
+  <g stroke="#1b1712" stroke-width="4.5" stroke-linecap="round">
+    <path d="M18 24v16"/>
+    <path d="M25 16v32"/>
+    <path d="M32 11v42"/>
+    <path d="M39 20v24"/>
+    <path d="M46 26v12"/>
+  </g>
+</svg>

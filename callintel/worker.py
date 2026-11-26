@@ -184,8 +184,7 @@ class Worker:
         basis = basis_fingerprint(roles, [ln.speaker for ln in lines])
         db.add(CallAnalysis(job_id=job.id, call_id=call.id, transcript_job_id=src, model=cfg.model,
                             prompt_version=PROMPT_VERSION, result=run.result, basis=basis))
-        _refresh_flags(db, job, call, list(speakers.values()), _segments(db, src),
-                       resolution_status=run.result.get("resolution_status"))
+        _refresh_flags(db, job, call, list(speakers.values()), _segments(db, src), analysis=run.result)
         _close_stage(job)
         job.status, job.progress, job.finished_at, job.worker_pid = m.COMPLETED, 1.0, utcnow(), None
         job.result_meta = run.stats
@@ -297,7 +296,7 @@ def _rule_lines(segments: list[TranscriptSegment],
 
 
 def _refresh_flags(db, job: ProcessingJob, call, speakers, segments: list[TranscriptSegment],
-                   resolution_status: str | None = None) -> None:
+                   resolution_status: str | None = None, analysis: dict | None = None) -> None:
     """Recompute deterministic flags. Reviewed flags are kept; open rule flags are replaced."""
     pol = get_policies(db).flags
     db.execute(delete(CallFlag).where(CallFlag.call_id == call.id, CallFlag.source == "rule",
@@ -306,7 +305,7 @@ def _refresh_flags(db, job: ProcessingJob, call, speakers, segments: list[Transc
         return
     stats = talk_stats(call.duration_s, [(s.speaker_id, s.start, s.end) for s in segments], None)
     findings = rules.detect_flags(_rule_lines(segments, speakers), call.duration_s, stats, pol,
-                                  resolution_status)
+                                  resolution_status, analysis)
     for f in findings:
         db.add(CallFlag(call_id=call.id, job_id=job.id, type=f.type, severity=f.severity,
                         explanation=f.explanation, evidence=f.evidence, confidence=f.confidence,

@@ -226,3 +226,49 @@ def test_search_expands_an_english_query_to_urdu(db, monkeypatch):
     r = client.get("/api/search", params={"q": "cancel", "expand": "true"}).json()
     assert r["expanded"] == ["منسوخ"]
     assert any(i["call_id"] == call.id and i["kind"] == "line" for i in r["items"])
+
+
+def test_new_analysis_flags():
+    from callintel.settings import FlagSettings
+
+    lines = [rules.Line(0, 0, 8, "I am fed up with this service", "customer", "B", 2)]
+    analysis = {"resolution_status": "unresolved", "next_steps": [],
+                "sentiment": {"customer": "frustrated", "evidence": [0]},
+                "escalation": {"needed": "yes", "reason": "policy exception", "evidence": [0]},
+                "commitments": [{"text": "free month", "evidence": [0]}]}
+    found = {f.type: f.severity for f in rules.detect_flags(lines, 120, None, FlagSettings(), analysis=analysis)}
+    assert found["customer_frustration"] == "high"
+    assert found["escalation_needed"] == "high"
+    assert found["no_next_step"] == "medium"
+    assert found["commitment_made"] == "low"
+
+
+def test_call_notes_are_scoped_and_audited(db):
+    client = TestClient(create_app())
+    call = _call(db, [("agent", "hello")])
+    assert client.post(f"/api/calls/{call.id}/notes", json={"text": "Refund approved by supervisor"}).status_code == 201
+    notes = client.get(f"/api/calls/{call.id}").json()["notes"]
+    assert notes[0]["text"] == "Refund approved by supervisor" and notes[0]["username"] == "test-admin"
+    assert client.delete(f"/api/notes/{notes[0]['id']}").status_code == 204
+    assert client.get(f"/api/calls/{call.id}/notes").json() == []
+    assert "note_added" in {e["action"] for e in client.get("/api/audit").json()}
+
+
+def test_overview_category_filter_and_agent_flags(db):
+    from tests.synthetic import build
+
+    build(db)
+    client = TestClient(create_app())
+    o = client.get("/api/overview", params={"window": "all"}).json()
+    assert o["totals"]["calls"] == 40 and o["totals"]["scored"] > 0
+    assert o["totals"]["scorecard"] and o["trend"]
+    assert any(c["key"] == "technical" for c in o["categories"])
+
+    r = client.get("/api/calls", params={"category": "technical"}).json()
+    assert r["total"] > 0 and all(i["category"] == "technical" for i in r["items"])
+    assert client.get("/api/calls", params={"sort": "flags"}).status_code == 200
+
+    call = _call(db, [("agent", "hello"), ("customer", "I want to cancel")])
+    client.post(f"/api/calls/{call.id}/flags/refresh")
+    d = client.get("/api/agents/detail", params={"name": call.agent_ref, "window": "all"}).json()
+    assert any(f["type"] == "cancellation" for f in d["flags"])

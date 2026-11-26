@@ -170,6 +170,22 @@ export default function CallsPage() {
                 <option value="">Any</option><option value="inbound">Inbound</option><option value="outbound">Outbound</option>
               </select>
             </label>
+            <label className="inline small">Category
+              <select value={get("category")} onChange={(e) => set("category", e.target.value)}>
+                <option value="">Any</option>
+                {["support", "complaint", "billing", "technical", "sales", "cancellation", "information", "other"].map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+            <label className="inline small">Customer mood
+              <select value={get("sentiment")} onChange={(e) => set("sentiment", e.target.value)}>
+                <option value="">Any</option>
+                {["frustrated", "negative", "neutral", "positive", "unknown"].map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </label>
             <label className="inline small">Score
               <select value={get("max_score")} onChange={(e) => set("max_score", e.target.value)}>
                 <option value="">Any</option><option value="50">Below 50%</option><option value="70">Below 70%</option><option value="85">Below 85%</option>
@@ -184,7 +200,7 @@ export default function CallsPage() {
             <label className="inline small">To<input type="date" value={get("date_to")} onChange={(e) => set("date_to", e.target.value)} /></label>
             <label className="inline small">Sort
               <select value={get("sort")} onChange={(e) => set("sort", e.target.value)}>
-                <option value="">Newest</option><option value="oldest">Oldest</option><option value="score">Lowest score</option><option value="duration">Longest</option>
+                <option value="">Newest</option><option value="oldest">Oldest</option><option value="score">Lowest score</option><option value="duration">Longest</option><option value="flags">Most flags</option>
               </select>
             </label>
             <label className="check small">
@@ -297,10 +313,15 @@ function q_filtered(filters: Record<string, string>): boolean {
 
 function IntentCell({ call: c }: { call: CallSummary }) {
   const aj = c.analysis_job;
-  if (c.intent || c.resolution_status) {
+  if (c.intent || c.resolution_status || c.category) {
     return (
       <>
         {c.intent && <div className="intent">{c.intent}</div>}
+        <div className="intent-tags">
+          {c.category && <span className="tag">{c.category}</span>}
+          {c.sentiment === "frustrated" && <span className="tag bad">frustrated</span>}
+          {c.escalation === "yes" && <span className="tag warn">escalate</span>}
+        </div>
         {c.resolution_status && <span className={`badge ${resolutionTone(c.resolution_status)}`}><span className="badge-dot" />{RESOLUTION_LABEL[c.resolution_status]}</span>}
         {aj && isActive(aj.status) && <span className="muted small"> · updating…</span>}
       </>

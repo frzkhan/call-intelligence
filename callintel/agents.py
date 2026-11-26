@@ -15,9 +15,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from callintel import models as m
-from callintel import scorecards
+from callintel import rules, scorecards
 from callintel.insights import WINDOWS, window_bounds
-from callintel.models import Call, CallAnalysis, CallEvaluation, CoachingTask, Scorecard, ScorecardCriterion, ScorecardVersion
+from callintel.models import (
+    Call,
+    CallAnalysis,
+    CallEvaluation,
+    CallFlag,
+    CoachingTask,
+    Scorecard,
+    ScorecardCriterion,
+    ScorecardVersion,
+)
 
 FEW_CALLS = 5  # below this many scored calls, numbers are shown but marked as an early read
 
@@ -228,13 +237,20 @@ def detail(db: Session, agent: str, window: str = "last_90") -> dict[str, Any] |
                 for t in db.scalars(select(CoachingTask).where(CoachingTask.agent_ref == agent,
                                                                CoachingTask.status == "open")
                                     .order_by(CoachingTask.id.desc()).limit(50))]
+    flag_counts: Counter[str] = Counter()
+    if mine:
+        for f in db.scalars(select(CallFlag).where(CallFlag.call_id.in_([c.id for c in mine]),
+                                                   CallFlag.review_status == "open")):
+            flag_counts[f.type] += 1
+    flags = [{"type": k, "label": rules.FLAG_LABELS.get(k, k), "count": n}
+             for k, n in flag_counts.most_common(8)]
     return {
         "agent": agent, "team": team, "window": win, "few_calls": FEW_CALLS,
         "compare_label": f"Team {team}" if team else "All agents",
         "calls": len(mine), "scored_calls": sum(1 for c in mine if scores.get(c.id)),
         "talk_s": round(sum(durations)), "avg_call_s": round(sum(durations) / len(durations)) if durations else None,
         "resolution": dict(Counter(r["resolution_status"] for r in recent if r["resolution_status"])),
-        "scorecards": by_card, "recent": recent, "coaching": coaching,
+        "scorecards": by_card, "recent": recent, "coaching": coaching, "flags": flags,
     }
 
 

@@ -29,8 +29,9 @@ from callintel.models import (
 )
 from callintel.pipeline.analyze import PROMPT_VERSION as ANALYSIS_VERSION
 
-# Analyses older than this lack products/complaints/unmet requests/cancellation.
-FACTS_SINCE_VERSION = 5
+# Analyses older than this lack products/complaints/unmet requests/cancellation and the v6 fields
+# (sentiment, category, next steps, commitments, escalation).
+FACTS_SINCE_VERSION = 6
 
 # topic -> (label, what a fact is, needs analysis v5+)
 TOPICS: dict[str, dict[str, Any]] = {

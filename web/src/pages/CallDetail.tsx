@@ -36,7 +36,11 @@ export default function CallDetailPage() {
       <nav className="crumbs" aria-label="Breadcrumb"><Link to="/">Calls</Link><ChevronRight size={14} aria-hidden /><span>#{c.id}</span></nav>
       <header className="page-header">
         <div className="page-header-text">
-          <h1 className="file-title"><FileAudio size={20} className="title-icon" aria-hidden />{c.original_filename}</h1>
+          <h1 className="file-title">
+            <FileAudio size={20} className="title-icon" aria-hidden />
+            <span>{c.original_filename}</span>
+            <StatusBadge status={c.status} progress={job?.progress} />
+          </h1>
           <ul className="meta-chips">
             <li><Clock size={13} aria-hidden />{clock(c.duration_s)}</li>
             <li><Calendar size={13} aria-hidden />{dateTime(c.imported_at)}</li>
@@ -59,7 +63,6 @@ export default function CallDetailPage() {
           </ul>
         </div>
         <div className="page-header-actions">
-          <StatusBadge status={c.status} progress={job?.progress} />
           <details className="menu">
             <summary className="button-like quiet"><Download size={14} /> Download</summary>
             <div className="menu-panel">
@@ -220,7 +223,7 @@ function Review({ call }: { call: CallDetail }) {
       </div>
 
       <div className={`review-layout ${call.current_job_id ? "" : "single"}`}>
-        {call.current_job_id && <div className="area-overview"><Overview call={call} jump={jump} /></div>}
+        {call.current_job_id && <div className="area-overview"><Overview call={call} jump={jump} /><CallNotes call={call} /></div>}
 
         <aside className="area-side">
           <SpeakersPanel call={call} />
@@ -266,6 +269,51 @@ function speakerName(s: Speaker | undefined) {
   if (!s) return "Unknown";
   if (s.display_name) return s.display_name;
   return s.role === "unknown" ? voiceName(s.label) : ROLE_LABEL[s.role];
+}
+
+function sentimentTone(v: string) {
+  return v === "frustrated" ? "bad" : v === "negative" ? "warn" : v === "positive" ? "ok" : "muted";
+}
+
+function CallNotes({ call }: { call: CallDetail }) {
+  const qc = useQueryClient();
+  const { manage } = useAccess();
+  const [text, setText] = useState("");
+  const refresh = () => qc.invalidateQueries({ queryKey: ["call", call.id] });
+  const add = useMutation({
+    mutationFn: () => api.addNote(call.id, text.trim()),
+    onSuccess: () => { setText(""); refresh(); },
+  });
+  const del = useMutation({ mutationFn: (id: number) => api.deleteNote(id), onSuccess: refresh });
+  return (
+    <section className="card notes-card">
+      <div className="card-head compact">
+        <h2>Reviewer notes</h2>
+        <span className="muted small">{call.notes.length ? String(call.notes.length) : "none yet"}</span>
+      </div>
+      {call.notes.length === 0 ? <p className="muted small notes-empty">No notes on this call.</p> : (
+        <ul className="notes">
+          {call.notes.map((n) => (
+            <li key={n.id}>
+              <p>{n.text}</p>
+              <div className="note-meta muted small">
+                {n.username ?? "someone"} · {dateTime(n.created_at)}
+                {manage && <button className="link small" onClick={() => del.mutate(n.id)}>Delete</button>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {manage && (
+        <form className="note-form" onSubmit={(e) => { e.preventDefault(); if (text.trim()) add.mutate(); }}>
+          <textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} maxLength={4000}
+            placeholder="e.g. Refund approved; customer will be called back." aria-label="Add a note" />
+          <button type="submit" disabled={!text.trim() || add.isPending}>Add note</button>
+        </form>
+      )}
+      <ErrorText error={add.error || del.error} />
+    </section>
+  );
 }
 
 function SegmentRow(props: {
@@ -605,6 +653,27 @@ function Overview({ call, jump }: { call: CallDetail; jump: (idx: number) => voi
               <dl className="facts">
                 <Fact label="Customer intent" st={r.customer_intent} jump={jump} segs={call.segments} />
                 <Fact label="Reason for calling" st={r.reason_for_contact} jump={jump} segs={call.segments} />
+                {r.call_category?.value && (
+                  <div className="fact">
+                    <dt>Call category</dt>
+                    <dd><span className="badge">{r.call_category.value}</span>
+                      <Evidence ev={r.call_category.evidence} segs={call.segments} jump={jump} /></dd>
+                  </div>
+                )}
+                {r.sentiment && r.sentiment.customer !== "unknown" && (
+                  <div className="fact">
+                    <dt>Customer mood</dt>
+                    <dd><span className={`badge ${sentimentTone(r.sentiment.customer)}`}>{r.sentiment.customer}</span>
+                      <Evidence ev={r.sentiment.evidence} segs={call.segments} jump={jump} /></dd>
+                  </div>
+                )}
+                {r.escalation?.needed === "yes" && (
+                  <div className="fact">
+                    <dt>Escalation</dt>
+                    <dd><span className="badge warn">needed</span> {r.escalation.reason ?? "Should go to a supervisor or another team."}
+                      <Evidence ev={r.escalation.evidence} segs={call.segments} jump={jump} /></dd>
+                  </div>
+                )}
               </dl>
             </>
           )}
@@ -621,6 +690,11 @@ function Overview({ call, jump }: { call: CallDetail; jump: (idx: number) => voi
             meta={(o) => <>{who(o.raised_by) && <span className="muted">{who(o.raised_by)}</span>}<AnswerTag v={o.handled} yes="handled" no="not handled" /></>} />
           <FindingList title="Unresolved issues" items={r.unresolved_issues} jump={jump} segs={call.segments}
             empty={r.resolution_status === "resolved" ? "Nothing left open." : "None listed."} />
+          <FindingList title="Next steps" items={r.next_steps ?? []} jump={jump} segs={call.segments}
+            empty="No next step was agreed." />
+          {(r.commitments?.length ?? 0) > 0 && (
+            <FindingList title="Commitments made" items={r.commitments ?? []} jump={jump} segs={call.segments} empty="" />
+          )}
         </div>
       )}
       {a && (
