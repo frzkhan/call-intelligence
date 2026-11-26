@@ -38,6 +38,7 @@ callintel = ["migrations/*.mako", "migrations/*.py", "migrations/versions/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["real_auth: sign in for real instead of running as a test admin"]
 
 [tool.ruff]
 line-length = 130

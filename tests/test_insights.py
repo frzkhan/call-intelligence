@@ -124,3 +124,21 @@ def test_named_terms_flag_restrictions():
     assert insights.named_terms("What do customers in Peshawar keep calling about?") == ["Peshawar"]
     assert insights.named_terms("How many mentioned our 5G launch?") == ["5G"]
     assert insights.named_terms("Which QA criteria are most often failed?") == []
+
+
+def test_adjusted_topic_still_warns_and_old_answers_are_flagged(db):
+    build(db, NOW)
+    client = TestClient(create_app())
+    # "Adjust" sends a topic, which skips planning; the answer must still say it isn't narrowed to 5G
+    r = client.post("/api/insights", json={"question": "Did anyone mention 5G?", "window": "all", "topic": "complaints"})
+    run = db.get(InsightRun, r.json()["id"])
+    insights.execute_run(db, run, oracle_llm(COMPLAINTS))
+    d = client.get(f"/api/insights/{run.id}").json()
+    assert "5G" in d["result"]["warning"] and d["unchecked_names"] == []
+
+    # an answer saved before scope checks existed: no restriction recorded, no warning
+    old = InsightRun(question="Did anyone mention 5G?", topic="complaints", status="completed",
+                     params={"window": "all"}, result={"kind": "themes", "headline": "x"})
+    db.add(old)
+    db.commit()
+    assert client.get(f"/api/insights/{old.id}").json()["unchecked_names"] == ["5G"]

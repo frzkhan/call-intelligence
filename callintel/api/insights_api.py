@@ -42,8 +42,18 @@ class AskIn(BaseModel):
     criterion_key: str | None = None
 
 
+def _unchecked_names(r: InsightRun) -> list[str]:
+    """Names in the question of an answer saved before scope checks existed (no warning could be shown)."""
+    if r.status != "completed" or "restriction" in (r.params or {}) or (r.result or {}).get("warning"):
+        return []
+    if insights.preset_for(r.question) or (r.result or {}).get("kind") == "unsupported":
+        return []
+    return insights.named_terms(r.question)
+
+
 def run_summary(r: InsightRun) -> dict:
     return {"id": r.id, "question": r.question, "topic": r.topic, "params": r.params, "status": r.status,
+            "unchecked_names": _unchecked_names(r),
             "stage": r.stage, "error": r.error, "model": r.model, "calls_covered": r.calls_covered,
             "headline": (r.result or {}).get("headline"), "created_at": iso(r.created_at),
             "finished_at": iso(r.finished_at)}

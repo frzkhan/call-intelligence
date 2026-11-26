@@ -5,12 +5,13 @@ import { FolderOpen, Plug, Plus, RefreshCw } from "lucide-react";
 import { api, type ProcessingSettings, type Source } from "../api";
 import { ErrorText, PageHeader } from "../components";
 import { dateTime } from "../format";
-import ScorecardsTab from "./Scorecards";
+import { ActivitySection, UsersSection } from "./Users";
 
 const TABS = [
   { id: "sources", label: "Audio sources" },
   { id: "processing", label: "Processing" },
-  { id: "scorecards", label: "Scorecards" },
+  { id: "users", label: "Users" },
+  { id: "activity", label: "Activity" },
   { id: "system", label: "System" },
 ] as const;
 
@@ -19,7 +20,7 @@ export default function SettingsPage() {
   if (!TABS.some((t) => t.id === tab)) return <Navigate to="/settings/sources" replace />;
   return (
     <div className="page settings">
-      <PageHeader title="Settings" description="Where recordings come from, how they're processed, and how calls are scored." />
+      <PageHeader title="Settings" description="Where recordings come from, how they're processed, and who can sign in. Scoring criteria live under Scorecards." />
       <nav className="tabs" role="tablist" aria-label="Settings sections">
         {TABS.map((t) => (
           <NavLink key={t.id} to={`/settings/${t.id}`} role="tab" aria-selected={tab === t.id} className={({ isActive }) => (isActive ? "active" : "")}>
@@ -29,7 +30,8 @@ export default function SettingsPage() {
       </nav>
       {tab === "sources" && <SourcesSection />}
       {tab === "processing" && <ProcessingSection />}
-      {tab === "scorecards" && <ScorecardsTab />}
+      {tab === "users" && <UsersSection />}
+      {tab === "activity" && <ActivitySection />}
       {tab === "system" && <SystemSection />}
     </div>
   );
@@ -77,8 +79,10 @@ function AddSource({ onDone }: { onDone: () => void }) {
   const [path, setPath] = useState("");
   const [recursive, setRecursive] = useState(true);
   const [poll, setPoll] = useState(15);
+  const [bySubfolder, setBySubfolder] = useState(false);
+  const [team, setTeam] = useState("");
   const create = useMutation({
-    mutationFn: () => api.createSource({ type, name, config: { path, recursive, poll_seconds: poll } }),
+    mutationFn: () => api.createSource({ type, name, config: { path, recursive, poll_seconds: poll, agent_from_subfolder: bySubfolder, team: team.trim() || null } }),
     onSuccess: onDone,
   });
 
@@ -107,6 +111,15 @@ function AddSource({ onDone }: { onDone: () => void }) {
         <label className="check"><input type="checkbox" checked={recursive} onChange={(e) => setRecursive(e.target.checked)} /> Include subfolders</label>
         <label className="inline">Check every <input type="number" min={5} max={3600} value={poll} onChange={(e) => setPoll(Number(e.target.value))} /> seconds</label>
       </div>
+      <label className="check">
+        <input type="checkbox" checked={bySubfolder} onChange={(e) => { setBySubfolder(e.target.checked); if (e.target.checked) setRecursive(true); }} />
+        Each agent has their own subfolder
+      </label>
+      {bySubfolder && <span className="hint">The subfolder name becomes the agent, e.g. <code>Recordings/Ayesha/0312.wav</code> is recorded as Ayesha.</span>}
+      <label>Team <span className="muted small">(optional)</span>
+        <input value={team} onChange={(e) => setTeam(e.target.value)} placeholder="e.g. Support" maxLength={200} />
+        <span className="hint">Every call from this folder is recorded under this team.</span>
+      </label>
       <ErrorText error={create.error} />
       <div className="row">
         <button type="submit" disabled={create.isPending}>Connect folder</button>
@@ -131,6 +144,13 @@ function SourceRow({ source: s, onChange }: { source: Source; onChange: () => vo
         <div>
           <strong>{s.name}</strong> <span className={`badge ${s.enabled ? "ok" : "muted"}`}>{s.enabled ? "Watching" : "Paused"}</span>
           <div className="muted small mono">{String(s.config.path)}{s.config.recursive ? " (incl. subfolders)" : ""}</div>
+          {!!(s.config.agent_from_subfolder || s.config.team) && (
+            <div className="muted small">
+              {s.config.agent_from_subfolder ? "Agent from subfolder name" : ""}
+              {s.config.agent_from_subfolder && s.config.team ? " · " : ""}
+              {s.config.team ? `Team ${String(s.config.team)}` : ""}
+            </div>
+          )}
           <div className="muted small">
             Last checked {dateTime(s.last_scan_at)} · {it.imported ?? 0} imported
             {it.duplicate ? ` · ${it.duplicate} duplicates skipped` : ""}
@@ -284,7 +304,7 @@ function SystemSection() {
       <div className="card-head"><div><h2>System</h2><p>Models and services this installation uses. Nothing here sends call data off this computer.</p></div></div>
       <dl className="kv card-body">
         <dt>Processing</dt><dd>{d.offline_processing ? "Fully offline: models load from this computer only" : "Model downloads allowed"}</dd>
-        <dt>Worker</dt><dd>{d.worker.running ? `Running (pid ${d.worker.pid})` : d.worker.managed ? "Not running" : "Not managed by this server"}</dd>
+        <dt>Worker</dt><dd>{d.worker.running ? <span title={`Process id ${d.worker.pid}`}>Running</span> : d.worker.managed ? "Not running" : "Not managed by this server"}</dd>
         {Object.entries(d.models).map(([k, m]) => (
           <div key={k} className="kv-row"><dt>{k === "asr" ? "Speech model" : "Speaker model"}</dt>
             <dd className="mono small">{m.repo} {m.cached ? <span className="badge ok">installed</span> : <span className="badge bad">not downloaded</span>}</dd></div>

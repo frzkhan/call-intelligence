@@ -2,9 +2,23 @@
   "version": "0.0.1",
   "configurations": [
     {
+      "name": "app",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": [
+        "-m",
+        "callintel",
+        "serve"
+      ],
+      "port": 8600
+    },
+    {
       "name": "web",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["-C", "web", "dev"],
+      "runtimeArgs": [
+        "-C",
+        "web",
+        "dev"
+      ],
       "port": 5173
     }
   ]

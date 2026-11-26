@@ -2,19 +2,33 @@ import { useState } from "react";
 import { ClipboardCheck, Pencil, Plus, Trash2 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type CriterionDef, type Scorecard, type ScorecardInput } from "../api";
-import { ErrorText } from "../components";
+import { ErrorText, PageHeader } from "../components";
 import { dateTime } from "../format";
+import { useAccess } from "../auth";
 
 type Editing = { id: number | null; draft: ScorecardInput };
 
 const BLANK: ScorecardInput = { name: "", description: null, enabled: true, criteria: [{ name: "", weight: 10, instructions: null }] };
 
-export default function ScorecardsTab() {
+export default function ScorecardsPage() {
+  const { admin, agent } = useAccess();
+  return (
+    <div className="page settings">
+      <PageHeader title="Scorecards" description={agent ? "What your calls are scored on, and how much each part counts."
+        : admin ? "The checklist each call is scored against. Set what a good call looks like for your team."
+        : "The checklist each call is scored against. Only admins can change scorecards."} />
+      <ScorecardsList />
+    </div>
+  );
+}
+
+function ScorecardsList() {
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ["scorecards"], queryFn: api.scorecards });
   const templates = useQuery({ queryKey: ["scorecard-templates"], queryFn: api.scorecardTemplates });
   const [editing, setEditing] = useState<Editing | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["scorecards"] });
+  const { admin } = useAccess();
 
   const startNew = (tid: string) => {
     const t = templates.data?.find((x) => x.id === tid);
@@ -26,7 +40,7 @@ export default function ScorecardsTab() {
     <div className="stack scorecards">
       <div className="tab-intro">
         <p>Define your own quality criteria and weights. The AI judges each criterion with evidence from the transcript, and scores are added up in code. A criterion that didn't come up in a call is marked <em>not applicable</em> rather than failed.</p>
-        {!editing && (
+        {admin && !editing && (
           <div className="new-menu">
             <Plus size={15} aria-hidden />
             <select aria-label="New scorecard" defaultValue="" onChange={(e) => { if (e.target.value) startNew(e.target.value); e.target.value = ""; }}>
@@ -55,23 +69,24 @@ function toInput(sc: Scorecard): ScorecardInput {
 }
 
 function ScorecardCard({ sc, onEdit, onChange }: { sc: Scorecard; onEdit: () => void; onChange: () => void }) {
+  const { admin } = useAccess();
   const toggle = useMutation({ mutationFn: () => api.toggleScorecard(sc.id, !sc.enabled), onSuccess: onChange });
   const archive = useMutation({ mutationFn: () => api.archiveScorecard(sc.id), onSuccess: onChange });
   return (
     <section className="card">
       <div className="card-head">
         <div>
-          <h2>{sc.name} <span className="badge">v{sc.version}</span> {sc.enabled ? <span className="badge ok">Auto-scoring</span> : <span className="badge">Manual only</span>}</h2>
+          <h2>{sc.name} <span className="badge">v{sc.version}</span> {sc.enabled ? <span className="badge ok">Auto-scoring</span> : <span className="badge" title="Not used for new calls. You can still score a call with it from the call page.">Manual only</span>}</h2>
           <p>{sc.description ?? "No description"} · {sc.criteria.length} criteria · {sc.evaluations} evaluations · updated {dateTime(sc.updated_at)}</p>
         </div>
-        <div className="row">
+        {admin && <div className="row">
           <label className="switch" title="Score every newly transcribed call with this scorecard">
             <input type="checkbox" role="switch" checked={sc.enabled} onChange={() => toggle.mutate()} />
             <span className="track" aria-hidden /> Score new calls
           </label>
           <button className="quiet" onClick={onEdit}><Pencil size={14} /> Edit</button>
           <button className="quiet danger icon-only" title="Remove scorecard" aria-label="Remove scorecard" onClick={() => { if (confirm(`Remove “${sc.name}”? Calls already scored keep their results.`)) archive.mutate(); }}><Trash2 size={14} /></button>
-        </div>
+        </div>}
       </div>
       <table className="data-table criteria-table">
         <thead><tr><th>Criterion</th><th className="num">Weight</th></tr></thead>

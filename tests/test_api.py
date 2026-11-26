@@ -43,6 +43,34 @@ def test_upload_list_detail_and_corrections(db, tone):
     assert client.post(f"/api/calls/{cid}/reprocess").status_code == 409
 
 
+def test_call_stats_cover_all_calls_and_split_review(db, tone):
+    client = TestClient(create_app())
+    with open(tone(), "rb") as f1, open(tone("b.flac", freq=600), "rb") as f2:
+        res = client.post("/api/calls", files=[("files", ("a.wav", f1, "audio/wav")),
+                                               ("files", ("b.flac", f2, "audio/flac"))]).json()["results"]
+    a_id, b_id = res[0]["call_id"], res[1]["call_id"]
+    s = client.get("/api/calls/stats").json()
+    assert s["total"] == 2 and s["processing"] == 2 and s["failed"] == 0 and s["roles_to_confirm"] == 0
+
+    # a: finished with two speakers, roles still to confirm · b: failed
+    ja = db.query(ProcessingJob).filter_by(call_id=a_id).one()
+    ja.status = "completed"
+    ja.call.current_job_id = ja.id
+    db.add_all([Speaker(job_id=ja.id, call_id=a_id, label="SPEAKER_00"),
+                Speaker(job_id=ja.id, call_id=a_id, label="SPEAKER_01")])
+    db.query(ProcessingJob).filter_by(call_id=b_id).one().status = "failed"
+    db.commit()
+
+    s = client.get("/api/calls/stats").json()
+    assert (s["processing"], s["failed"], s["roles_to_confirm"]) == (0, 1, 1)
+    # stats ignore search; the list honours it and pages in SQL
+    assert client.get("/api/calls", params={"q": "a.wav"}).json()["total"] == 1
+    assert client.get("/api/calls/stats", params={"q": "a.wav"}).json()["total"] == 2
+    page = client.get("/api/calls", params={"limit": 1, "offset": 1}).json()
+    assert page["total"] == 2 and len(page["items"]) == 1
+    assert client.get("/api/calls", params={"status": "failed"}).json()["items"][0]["id"] == b_id
+
+
 def test_settings_roundtrip_and_validation():
     client = TestClient(create_app())
     s = client.get("/api/settings").json()

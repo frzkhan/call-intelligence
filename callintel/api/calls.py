@@ -5,15 +5,17 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from callintel import config, jobs, scorecards
+from callintel import auth, config, jobs, scorecards
+from callintel import models as m
 from callintel.api.qa import latest_evaluations, qa_for_call
-from callintel.api.serialize import analysis_dict, call_summary, job_dict, segment_dict, speaker_dict
+from callintel.api.serialize import analysis_dict, call_summary, job_dict, roles_state, segment_dict, speaker_dict
+from callintel.auth import AnyUser, Manager
 from callintel.db import get_db
 from callintel.ingest import IngestError, ingest_file
 from callintel.metrics import talk_stats
@@ -22,6 +24,7 @@ from callintel.models import (
     Call,
     CallAnalysis,
     ProcessingJob,
+    Scorecard,
     ScorecardVersion,
     Speaker,
     SpeakerTurn,
@@ -38,6 +41,18 @@ MEDIA_TYPES = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", "
 
 def _call_or_404(db: Session, call_id: int) -> Call:
     call = db.get(Call, call_id)
+    if not call:
+        raise HTTPException(404, "Call not found")
+    return call
+
+
+def _visible_call(db: Session, call_id: int, user, request: Request) -> Call:
+    """404 (not 403) for calls an agent may not see, so their existence isn't revealed. Attempts are logged."""
+    call = db.get(Call, call_id)
+    if call and not auth.can_see_call(user, call):
+        auth.record(db, request, "access_denied", target=f"call:{call.id}", what=request.url.path)
+        db.commit()
+        call = None
     if not call:
         raise HTTPException(404, "Call not found")
     return call
@@ -61,37 +76,88 @@ def _latest_analyses(db: Session, transcript_job_ids: list[int]) -> dict[int, Ca
     return out
 
 
+FINISHED = (m.COMPLETED, m.FAILED, m.CANCELLED, "not_processed")
+
+
+def _auto_scoring(db: Session, scorecard_ids: set[int]) -> dict[int, bool]:
+    """Scorecard id -> scores new calls automatically. Manual-only results are labelled as such in lists."""
+    if not scorecard_ids:
+        return {}
+    return {sid: bool(en and not arch) for sid, en, arch in db.execute(
+        select(Scorecard.id, Scorecard.enabled, Scorecard.archived).where(Scorecard.id.in_(scorecard_ids))).all()}
+
+
 @router.get("/calls")
-def list_calls(db: DB, status: str | None = None, q: str | None = None, limit: int = 200, offset: int = 0):
+def list_calls(db: DB, user: AnyUser, status: str | None = None, q: str | None = None, limit: int = 200,
+               offset: int = 0):
     stmt = select(Call).options(selectinload(Call.jobs)).order_by(Call.imported_at.desc(), Call.id.desc())
+    stmt = auth.scope_calls(stmt, user)
     if q:
         like = f"%{q}%"
         stmt = stmt.where(Call.original_filename.ilike(like) | Call.external_call_id.ilike(like)
                           | Call.agent_ref.ilike(like))
-    calls = db.scalars(stmt).all()
     if status:
-        calls = [c for c in calls if jobs.call_status(c) == status]
-    total = len(calls)
-    calls = calls[offset:offset + limit]
+        # Status comes from each call's latest job, so this filter runs in Python.
+        calls = [c for c in db.scalars(stmt).all() if jobs.call_status(c) == status]
+        total = len(calls)
+        calls = calls[offset:offset + limit]
+    else:
+        total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
+        calls = db.scalars(stmt.limit(limit).offset(offset)).all()
     current = [c.current_job_id for c in calls if c.current_job_id]
     spk, ana = _speakers_by_job(db, current), _latest_analyses(db, current)
     evals = latest_evaluations(db, current)
     version_ids = {ev.scorecard_version_id for by_sc in evals.values() for ev in by_sc.values()}
     ev_names = dict(db.execute(select(ScorecardVersion.id, ScorecardVersion.name)
                                .where(ScorecardVersion.id.in_(version_ids))).all()) if version_ids else {}
+    auto = _auto_scoring(db, {sid for by_sc in evals.values() for sid in by_sc})
     items = []
     for c in calls:
         row = call_summary(c, spk.get(c.current_job_id), ana.get(c.current_job_id))
         row["qa_summary"] = [{"scorecard_id": sid, "name": ev_names.get(ev.scorecard_version_id, "?"),
-                              "pct": scorecards.score(ev.items)["pct"]}
-                     for sid, ev in sorted(evals.get(c.current_job_id, {}).items())]
+                              "pct": scorecards.score(ev.items)["pct"], "auto": auto.get(sid, False)}
+                             for sid, ev in sorted(evals.get(c.current_job_id, {}).items())]
         items.append(row)
     return {"total": total, "items": items}
+
+
+@router.get("/calls/stats")
+def call_stats(db: DB, user: AnyUser):
+    """Headline numbers over every call this user can see, independent of search, filters and paging."""
+    calls = db.scalars(auth.scope_calls(select(Call).options(selectinload(Call.jobs)), user)).all()
+    current = [c.current_job_id for c in calls if c.current_job_id]
+    spk = _speakers_by_job(db, current)
+    processing = failed = roles = 0
+    for c in calls:
+        st = jobs.call_status(c)
+        aj = jobs.latest_job(c, m.ANALYZE)
+        if st not in FINISHED or (aj and aj.status not in FINISHED):
+            processing += 1
+        if st == m.FAILED:
+            failed += 1
+        speakers = spk.get(c.current_job_id, []) if c.current_job_id else []
+        if speakers and roles_state(speakers) != "confirmed":
+            roles += 1
+    # Average per scorecard: different scorecards measure different things, so they're never blended.
+    pcts: dict[int, list[float]] = {}
+    for by_sc in latest_evaluations(db, current).values():
+        for sid, ev in by_sc.items():
+            p = scorecards.score(ev.items)["pct"]
+            if p is not None:
+                pcts.setdefault(sid, []).append(p)
+    names = dict(db.execute(select(Scorecard.id, Scorecard.name).where(Scorecard.id.in_(pcts))).all()) if pcts else {}
+    auto = _auto_scoring(db, set(pcts))
+    qa = sorted(({"scorecard_id": sid, "name": names.get(sid, "?"), "auto": auto.get(sid, False),
+                  "calls": len(v), "avg_pct": round(sum(v) / len(v), 1)} for sid, v in pcts.items()),
+                key=lambda x: (not x["auto"], -x["calls"], x["name"]))
+    return {"total": len(calls), "processing": processing, "failed": failed, "roles_to_confirm": roles, "qa": qa}
 
 
 @router.post("/calls")
 def upload_calls(
     db: DB,
+    user: Manager,
+    request: Request,
     files: Annotated[list[UploadFile], File(description="One or more recordings")],
     external_call_id: Annotated[str | None, Form()] = None,
     agent_ref: Annotated[str | None, Form()] = None,
@@ -116,13 +182,17 @@ def upload_calls(
             results.append({"filename": name, "ok": False, "created": False, "call_id": None, "message": str(e)})
         finally:
             tmp.unlink(missing_ok=True)
+    auth.record(db, request, "calls_uploaded", files=len(files), created=sum(1 for r in results if r["created"]))
+    db.commit()
     return {"results": results}
 
 
 @router.get("/calls/{call_id}")
-def get_call(call_id: int, db: DB, job_id: int | None = None):
+def get_call(call_id: int, db: DB, user: AnyUser, request: Request, job_id: int | None = None):
     """Call with the transcript of its current job (or a specific job via ?job_id=)."""
-    call = _call_or_404(db, call_id)
+    call = _visible_call(db, call_id, user, request)
+    auth.record(db, request, "call_viewed", target=f"call:{call.id}")
+    db.commit()
     jid = job_id or call.current_job_id
     speakers: list[Speaker] = []
     segments: list[TranscriptSegment] = []
@@ -156,9 +226,15 @@ def get_call(call_id: int, db: DB, job_id: int | None = None):
 
 
 @router.get("/calls/{call_id}/audio")
-def call_audio(call_id: int, db: DB):
+def call_audio(call_id: int, db: DB, user: AnyUser, request: Request):
     """The original recording, with HTTP Range support for seeking."""
-    call = _call_or_404(db, call_id)
+    call = _visible_call(db, call_id, user, request)
+    rng = request.headers.get("range", "")
+    # The player doesn't preload, so the first byte range is fetched when someone presses play
+    # (once per playback, not on every seek).
+    if not rng or rng.startswith("bytes=0-"):
+        auth.record(db, request, "recording_played", target=f"call:{call.id}")
+        db.commit()
     asset = next((a for a in call.assets if a.kind == "original"), None)
     if not asset:
         raise HTTPException(404, "No audio stored for this call")
@@ -170,19 +246,20 @@ def call_audio(call_id: int, db: DB):
 
 
 @router.post("/calls/{call_id}/reprocess")
-def reprocess(call_id: int, db: DB):
+def reprocess(call_id: int, db: DB, user: Manager, request: Request):
     """Run the pipeline again with the current settings. Earlier results are kept."""
     call = _call_or_404(db, call_id)
     try:
         job = jobs.enqueue(db, call, reason="reprocess")
     except jobs.JobStateError as e:
         raise HTTPException(409, str(e)) from e
+    auth.record(db, request, "call_reprocessed", target=f"call:{call.id}")
     db.commit()
     return job_dict(job)
 
 
 @router.post("/calls/{call_id}/analyze")
-def analyze(call_id: int, db: DB):
+def analyze(call_id: int, db: DB, user: Manager):
     """Run the conversation analysis again on the current transcript (e.g. after fixing roles)."""
     call = _call_or_404(db, call_id)
     try:
@@ -193,12 +270,57 @@ def analyze(call_id: int, db: DB):
     return job_dict(job)
 
 
+def _clean_name(v: str | None) -> str | None:
+    v = (v or "").strip()
+    return v[:200] or None
+
+
+class PeoplePatch(BaseModel):
+    """Who handled the call. Only the fields sent are changed; send null or "" to clear one."""
+    agent_ref: str | None = None
+    team_ref: str | None = None
+
+
+class BulkPeople(PeoplePatch):
+    call_ids: list[int]
+
+
+def _set_people(call: Call, body: PeoplePatch) -> None:
+    for f in ("agent_ref", "team_ref"):
+        if f in body.model_fields_set:
+            setattr(call, f, _clean_name(getattr(body, f)))
+
+
+@router.patch("/calls/{call_id}")
+def set_call_people(call_id: int, body: PeoplePatch, db: DB, user: Manager, request: Request):
+    call = _call_or_404(db, call_id)
+    _set_people(call, body)
+    auth.record(db, request, "call_agent_set", target=f"call:{call.id}", agent=call.agent_ref, team=call.team_ref)
+    db.commit()
+    return {"id": call.id, "agent_ref": call.agent_ref, "team_ref": call.team_ref}
+
+
+@router.post("/calls/assign")
+def assign_people(body: BulkPeople, db: DB, user: Manager, request: Request):
+    """Set the agent and/or team on several calls at once."""
+    if not body.call_ids or len(body.call_ids) > 1000:
+        raise HTTPException(422, "Choose between 1 and 1000 calls.")
+    calls = db.scalars(select(Call).where(Call.id.in_(body.call_ids))).all()
+    for c in calls:
+        _set_people(c, body)
+    auth.record(db, request, "calls_agent_set", calls=len(calls),
+                agent=_clean_name(body.agent_ref) if "agent_ref" in body.model_fields_set else None,
+                team=_clean_name(body.team_ref) if "team_ref" in body.model_fields_set else None)
+    db.commit()
+    return {"updated": len(calls)}
+
+
 class SpeakerPatch(BaseModel):
     role: Literal["agent", "customer", "other", "unknown"]
 
 
 @router.patch("/speakers/{speaker_id}")
-def set_speaker_role(speaker_id: int, body: SpeakerPatch, db: DB):
+def set_speaker_role(speaker_id: int, body: SpeakerPatch, db: DB, user: Manager):
     s = db.get(Speaker, speaker_id)
     if not s:
         raise HTTPException(404, "Speaker not found")
@@ -214,7 +336,7 @@ class SegmentPatch(BaseModel):
 
 
 @router.patch("/segments/{segment_id}")
-def set_segment_speaker(segment_id: int, body: SegmentPatch, db: DB):
+def set_segment_speaker(segment_id: int, body: SegmentPatch, db: DB, user: Manager):
     seg = db.get(TranscriptSegment, segment_id)
     if not seg:
         raise HTTPException(404, "Segment not found")
@@ -235,7 +357,7 @@ def _job_or_404(db: Session, job_id: int) -> ProcessingJob:
 
 
 @router.post("/jobs/{job_id}/retry")
-def retry_job(job_id: int, db: DB):
+def retry_job(job_id: int, db: DB, user: Manager):
     j = _job_or_404(db, job_id)
     try:
         jobs.retry(db, j)
@@ -246,7 +368,7 @@ def retry_job(job_id: int, db: DB):
 
 
 @router.post("/jobs/{job_id}/cancel")
-def cancel_job(job_id: int, db: DB):
+def cancel_job(job_id: int, db: DB, user: Manager):
     j = _job_or_404(db, job_id)
     try:
         jobs.request_cancel(db, j)

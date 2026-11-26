@@ -15,26 +15,31 @@ from starlette.concurrency import run_in_threadpool
 
 from callintel.api.serialize import job_dict
 from callintel.db import SessionLocal
-from callintel.models import ProcessingJob, utcnow
+from callintel.models import Call, ProcessingJob, utcnow
 
 router = APIRouter(prefix="/api")
 
 
-def _changed_since(cursor):
+def _changed_since(cursor, agent_name: str | None, is_agent: bool):
     with SessionLocal() as db:
-        rows = db.scalars(select(ProcessingJob).where(ProcessingJob.updated_at > cursor)
-                          .order_by(ProcessingJob.updated_at)).all()
+        stmt = select(ProcessingJob).where(ProcessingJob.updated_at > cursor).order_by(ProcessingJob.updated_at)
+        if is_agent:  # agents only hear about their own calls
+            stmt = stmt.join(Call, Call.id == ProcessingJob.call_id).where(Call.agent_ref == agent_name)
+        rows = db.scalars(stmt).all()
         return [job_dict(j) for j in rows], (rows[-1].updated_at if rows else cursor)
 
 
 @router.get("/events")
 async def events(request: Request):
+    user = request.state.user  # set by the router's sign-in check
+    agent_name, is_agent = user.agent_name, user.role == "agent"
+
     async def stream():
         cursor = utcnow()
         yield "retry: 3000\n\n"
         idle = 0
         while not await request.is_disconnected():
-            changed, cursor = await run_in_threadpool(_changed_since, cursor)
+            changed, cursor = await run_in_threadpool(_changed_since, cursor, agent_name, is_agent)
             for j in changed:
                 yield f"event: job\ndata: {json.dumps(j)}\n\n"
             idle = 0 if changed else idle + 1

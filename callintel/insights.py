@@ -599,6 +599,11 @@ def execute_run(db: Session, run: m.InsightRun, llm: LLM | None, language: str =
                 params["restriction"] = p["restriction"] or (", ".join(terms) if terms else None)
                 if p["criterion_key"] and not params.get("criterion_key"):
                     params["criterion_key"] = p["criterion_key"]
+        if "restriction" not in params and not preset_for(run.question):
+            # Topic chosen by hand ("Adjust"): planning was skipped, but the answer still can't be narrowed
+            # to a name in the question, so the same warning applies.
+            terms = named_terms(run.question)
+            params["restriction"] = ", ".join(terms) if terms else None
         if run.topic == "agent_criterion" and not params.get("criterion_key"):
             params["criterion_key"] = criterion_from_hint(criteria, "clos")
         run.params = params

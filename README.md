@@ -9,8 +9,12 @@ transcript review with click-to-seek, speaker roles, and conversation analysis b
 (summary, customer intent, reason for calling, questions, objections, unresolved issues, outcome)
 with clickable evidence, plus talk-time distribution, and QA scorecards (your own weighted
 criteria, scored per call by the local LLM with evidence, confidence, "not applicable", and
-manager overrides).
-Not yet built: login/roles, risk flags, dashboards, scorecard targeting by team/call type, CSV export.
+manager overrides), and agent/team reports (score per scorecard against the team, weekly trend, criteria
+most often missed, calls). Agents and teams are set at import, by a watched folder (agent per subfolder,
+team per folder), or by hand on a call or several calls at once.
+Sign-in with three roles (admin, manager, agent) and an activity log of sign-ins, call and recording
+access, and every administrative change.
+Not yet built: risk flags, scorecard targeting by team/call type, CSV export.
 
 ## Run it
 
@@ -25,6 +29,26 @@ pnpm -C web install && pnpm -C web build
 
 `serve` applies database migrations, starts the API and dashboard, starts the processing worker
 (restarting it if it crashes), and polls the configured audio sources.
+
+The first time the dashboard is opened it asks for the admin account. The admin adds everyone else
+under Settings → Users. If nobody can sign in as admin any more:
+
+```bash
+.venv/bin/python -m callintel user reset-password USERNAME   # or: user add NAME --role admin
+```
+
+### Roles
+
+| | Admin | Manager | Agent |
+|---|---|---|---|
+| Calls | all | all | only calls recorded under their agent name |
+| Upload, process again, speaker roles, set agent, score, override | yes | yes | no (read-only) |
+| Agents, Insights | yes | yes | own report only |
+| Scorecards | edit | view | view |
+| Settings, audio sources, users, activity log | yes | no | no |
+
+The server enforces these on every request; the dashboard hides what a role can't use. Agents asking
+for someone else's call get "not found", and the attempt is logged.
 
 For UI development, run `pnpm -C web dev` (http://localhost:5173). Vite proxies `/api` to `:8600`.
 
@@ -74,6 +98,14 @@ The Settings page shows whether each model is installed.
   out of the total), downgrades any pass/partial/fail without a real cited line to uncertain, and takes
   quotes and timestamps from the stored transcript. Overrides sit next to the AI judgment.
   Each enabled scorecard is one more LLM pass per call.
+- `callintel/agents.py`: agent and team reports, computed in code from each call's latest evaluation per
+  scorecard (overrides applied). Scorecards are never blended, agents are listed alphabetically rather than
+  ranked, and "coach on this" tags only appear with enough scored calls.
+- `callintel/auth.py` + `callintel/api/auth_api.py`: passwords (scrypt, standard library), sessions
+  (random cookie, only its SHA-256 stored; 12 h idle / 7 day limit; HttpOnly, SameSite=Lax), role checks,
+  and the activity log. Every `/api` router requires a signed-in user; stricter checks sit on endpoints.
+  Writes whose `Origin` is another site are refused. Five wrong passwords lock a username for a minute.
+  Changing someone's role or password signs them out everywhere.
 - `callintel/metrics.py`: talk time, silence, overlap and turns, computed in code (never by the LLM)
   from the current speaker assignments, so manual fixes count.
 - `callintel/jobs.py`: explicit job states. Restart-safe: interrupted jobs are requeued on start.
@@ -87,7 +119,7 @@ The Settings page shows whether each model is installed.
 | variable | default |
 |---|---|
 | `CALLINTEL_DATA_DIR` | `./data` (database, audio, raw outputs) |
-| `CALLINTEL_HOST` / `CALLINTEL_PORT` | `127.0.0.1` / `8600`. Keep it on localhost until login exists. |
+| `CALLINTEL_HOST` / `CALLINTEL_PORT` | `127.0.0.1` / `8600`. Set `0.0.0.0` to let other office PCs sign in. The app serves plain http, so on a shared network put it behind HTTPS (a reverse proxy) before relying on passwords. |
 | `CALLINTEL_ALLOW_MODEL_DOWNLOADS` | unset (processing fully offline) |
 
 Language, model and speaker-count settings are set in the dashboard (Settings).

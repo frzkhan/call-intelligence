@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from callintel import __version__, config
+from callintel import __version__, auth, config
 from callintel.api.serialize import source_dict
+from callintel.auth import Admin, AnyUser, Manager
 from callintel.db import get_db
 from callintel.models import AudioSource, AudioSourceItem
 from callintel.pipeline.analyze import list_models
@@ -29,14 +30,20 @@ DB = Annotated[Session, Depends(get_db)]
 # --- processing settings -------------------------------------------------------------------------
 
 @router.get("/settings")
-def read_settings(db: DB):
+def read_settings(db: DB, _: Manager):
     return get_processing(db).model_dump()
 
 
 @router.put("/settings")
-def write_settings(body: ProcessingSettings, db: DB):
+def write_settings(body: ProcessingSettings, db: DB, _: Admin, request: Request):
     """Applies to jobs queued from now on; each job keeps a snapshot of the settings it ran with."""
-    return put_processing(db, body).model_dump()
+    before = get_processing(db).model_dump()
+    out = put_processing(db, body).model_dump()
+    changed = sorted(f"{k}.{f}" for k, v in out.items() if isinstance(v, dict)
+                     for f in v if before.get(k, {}).get(f) != v[f])
+    auth.record(db, request, "settings_changed", fields=changed)
+    db.commit()
+    return out
 
 
 # --- system status -------------------------------------------------------------------------------
@@ -47,8 +54,11 @@ def _hf_cached(repo: str) -> bool:
 
 
 @router.get("/system")
-def system_status(request: Request, db: DB):
+def system_status(request: Request, db: DB, user: AnyUser):
     s = get_processing(db)
+    if user.role != "admin":  # the sidebar only needs to know whether processing is running
+        sup = getattr(request.app.state, "worker", None)
+        return {"version": __version__, "worker": sup.status() if sup else {"managed": False, "running": None}}
     sup = getattr(request.app.state, "worker", None)
     asr_repo = model_repo(s.asr.backend, s.asr.model)
     return {
@@ -71,7 +81,7 @@ def analysis_status(base_url: str, model: str, enabled: bool) -> dict[str, Any]:
 
 
 @router.get("/analysis/models")
-def analysis_models(base_url: str):
+def analysis_models(base_url: str, _: Admin):
     """Models installed in an Ollama server (for the Settings model picker). Local addresses only."""
     from callintel.settings import is_local_url
 
@@ -83,7 +93,7 @@ def analysis_models(base_url: str):
 # --- audio sources -------------------------------------------------------------------------------
 
 @router.get("/source-types")
-def source_types():
+def source_types(_: Admin):
     return [{"type": c.type, "label": c.label, "description": c.description,
              "config_schema": c.config_model.model_json_schema()} for c in CONNECTORS.values()]
 
@@ -95,7 +105,7 @@ def _counts(db: Session, source_id: int) -> dict[str, int]:
 
 
 @router.get("/sources")
-def list_sources(db: DB):
+def list_sources(db: DB, _: Admin):
     return [source_dict(s, _counts(db, s.id)) for s in db.scalars(select(AudioSource).order_by(AudioSource.id))]
 
 
@@ -124,10 +134,12 @@ def _validated(type_: str, cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.post("/sources", status_code=201)
-def create_source(body: SourceIn, db: DB):
+def create_source(body: SourceIn, db: DB, _: Admin, request: Request):
     src = AudioSource(type=body.type, name=body.name.strip(), config=_validated(body.type, body.config),
                       enabled=body.enabled)
     db.add(src)
+    db.flush()
+    auth.record(db, request, "source_added", target=f"source:{src.id}", name=src.name, config=src.config)
     db.commit()
     return source_dict(src)
 
@@ -140,7 +152,7 @@ def _source_or_404(db: Session, source_id: int) -> AudioSource:
 
 
 @router.patch("/sources/{source_id}")
-def update_source(source_id: int, body: SourcePatch, db: DB):
+def update_source(source_id: int, body: SourcePatch, db: DB, _: Admin, request: Request):
     s = _source_or_404(db, source_id)
     if body.name is not None:
         s.name = body.name.strip()
@@ -148,19 +160,22 @@ def update_source(source_id: int, body: SourcePatch, db: DB):
         s.config = _validated(s.type, {**s.config, **body.config})
     if body.enabled is not None:
         s.enabled = body.enabled
+    auth.record(db, request, "source_changed", target=f"source:{s.id}", name=s.name, enabled=s.enabled)
     db.commit()
     return source_dict(s, _counts(db, s.id))
 
 
 @router.delete("/sources/{source_id}", status_code=204)
-def delete_source(source_id: int, db: DB):
+def delete_source(source_id: int, db: DB, _: Admin, request: Request):
     """Removes the source configuration only. Imported calls and the folder's files are kept."""
-    db.delete(_source_or_404(db, source_id))
+    s = _source_or_404(db, source_id)
+    auth.record(db, request, "source_removed", target=f"source:{s.id}", name=s.name)
+    db.delete(s)
     db.commit()
 
 
 @router.post("/sources/{source_id}/scan")
-def scan_now(source_id: int, request: Request, db: DB):
+def scan_now(source_id: int, request: Request, db: DB, _: Admin):
     s = _source_or_404(db, source_id)
     scanner = getattr(request.app.state, "scanner", None)
     lock = scanner.lock if scanner else None

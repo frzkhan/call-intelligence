@@ -24,6 +24,24 @@ def fresh_db():
     shutil.rmtree(_TMP / "audio", ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def signed_in_admin(request, fresh_db, monkeypatch):
+    """API tests run as a signed-in admin. Mark a test `real_auth` to go through actual sign-in."""
+    if request.node.get_closest_marker("real_auth"):
+        yield None
+        return
+    from callintel import auth
+    from callintel.db import SessionLocal
+    from callintel.models import User
+    with SessionLocal() as s:
+        u = User(username="test-admin", display_name="Test admin", role="admin", password_hash="-", active=True)
+        s.add(u)
+        s.commit()
+        uid = u.id
+    monkeypatch.setattr(auth, "session_user", lambda req, db: db.get(User, uid))
+    yield uid
+
+
 @pytest.fixture
 def db():
     from callintel.db import SessionLocal

@@ -68,7 +68,7 @@ export default function InsightsPage() {
       <div className="insights-grid">
         <aside className="card history-list" aria-label="Previous questions">
           <div className="card-head compact"><h2>Recent questions</h2></div>
-          {history.data?.length === 0 && <p className="muted small" style={{ padding: "12px 18px" }}>Questions you ask appear here.</p>}
+          {history.data?.length === 0 && <p className="muted small history-empty">Questions you ask appear here.</p>}
           <ul>
             {history.data?.map((r) => (
               <li key={r.id}>
@@ -103,7 +103,7 @@ function RunView({ id, opts, onRerun }: { id: number; opts?: InsightOptions; onR
   });
   const del = useMutation({ mutationFn: () => api.deleteInsight(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ["insights"] }); nav("/insights"); } });
   const r = run.data;
-  if (!r) return <div className="skeleton" style={{ height: 280 }} />;
+  if (!r) return <div className="skeleton skeleton-h280" />;
   const res = r.result;
   const busy = r.status === "queued" || r.status === "running";
 
@@ -116,7 +116,7 @@ function RunView({ id, opts, onRerun }: { id: number; opts?: InsightOptions; onR
             {res?.topic_label ?? opts?.topics.find((t) => t.key === r.topic)?.label ?? "Choosing data…"}
             {res?.window && ` · ${res.window.label} (by import date)`}
             {res?.criterion && ` · ${res.criterion.name}`}
-            {r.model && res?.kind === "themes" && ` · grouped by ${r.model}`}
+            {r.model && res?.kind === "themes" && <span title={`Model: ${r.model}`}> · grouped by the AI</span>}
           </p>
         </div>
         <div className="row">
@@ -127,6 +127,13 @@ function RunView({ id, opts, onRerun }: { id: number; opts?: InsightOptions; onR
       <div className="card-body">
         {busy && <p className="muted progress-line"><span className="spinner" /> {STAGE_TEXT[r.stage ?? ""] ?? "Waiting to start"}… this usually takes about a minute.</p>}
         {r.status === "failed" && <div className="banner error">Couldn't answer: {r.error}</div>}
+        {!!r.unchecked_names?.length && (
+          <div className="banner">
+            This answer was saved before the app checked questions for names like “{r.unchecked_names.join(", ")}”. It covers
+            every call in the period, not only those about {r.unchecked_names.length === 1 ? "it" : "them"}.{" "}
+            <button className="link" onClick={() => onRerun({ question: r.question, window: r.params.window ?? "last_90" })}>Ask again</button>
+          </div>
+        )}
         {res && <Result res={res} />}
       </div>
     </section>

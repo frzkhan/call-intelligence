@@ -54,8 +54,14 @@ export const resolutionTone = (r: string | null | undefined) =>
   r === "resolved" ? "ok" : r === "unresolved" ? "bad" : r === "partially_resolved" ? "warn" : "muted";
 
 export const QA_LABEL: Record<string, string> = {
-  pass: "Pass", partial: "Partial", fail: "Fail", not_applicable: "Not applicable", uncertain: "Uncertain",
+  pass: "Pass", partial: "Partly", fail: "Fail", not_applicable: "Doesn't apply", uncertain: "Can't tell",
 };
 export const qaTone = (s: string) => (s === "pass" ? "ok" : s === "fail" ? "bad" : s === "partial" ? "warn" : "muted");
 export const scoreTone = (pct: number | null | undefined) =>
   pct == null ? "muted" : pct >= 80 ? "ok" : pct >= 60 ? "warn" : "bad";
+
+/** Diarization labels (SPEAKER_00) as people read them (Speaker 1). The raw label stays available as a tooltip. */
+export function voiceName(label: string): string {
+  const m = /^SPEAKER_(\d+)$/.exec(label);
+  return m ? `Speaker ${Number(m[1]) + 1}` : label;
+}

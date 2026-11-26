@@ -47,7 +47,12 @@ export interface CallSummary {
   analysis_job: Job | null;
   intent: string | null;
   resolution_status: Resolution | null;
-  qa_summary?: { scorecard_id: number; name: string; pct: number | null }[];
+  qa_summary?: { scorecard_id: number; name: string; pct: number | null; auto: boolean }[];
+}
+
+export interface CallStats {
+  total: number; processing: number; failed: number; roles_to_confirm: number;
+  qa: { scorecard_id: number; name: string; auto: boolean; calls: number; avg_pct: number }[];
 }
 
 export type QaStatus = "pass" | "partial" | "fail" | "not_applicable" | "uncertain";
@@ -84,6 +89,7 @@ export interface InsightResult {
 export interface InsightRun {
   id: number; question: string; topic: string | null; params: { window?: string; criterion_key?: string | null; plan_note?: string };
   status: "queued" | "running" | "completed" | "failed"; stage: string | null; error: string | null; model: string | null;
+  unchecked_names?: string[];
   calls_covered: number | null; headline: string | null; created_at: string; finished_at: string | null; result?: InsightResult | null;
 }
 export interface InsightOptions {
@@ -216,8 +222,53 @@ export interface UploadResult {
   message: string;
 }
 
+export interface ScoreAvg { avg_pct: number | null; calls: number }
+export interface WindowInfo { key: string; label: string; from: string | null; to: string; basis: string }
+export interface ScorecardRef { id: number; name: string; auto: boolean; calls: number }
+export interface AgentRow {
+  agent: string; team: string | null; calls: number; talk_s: number;
+  scores: Record<string, ScoreAvg>; team_scores: Record<string, ScoreAvg>;
+  weakest: { name: string; missed_pct: number; judged: number } | null; last_call_at: string;
+}
+export interface AgentsOverview {
+  window: WindowInfo; scorecards: ScorecardRef[]; agents: AgentRow[]; everyone: Record<string, ScoreAvg>; few_calls: number;
+  teams: { team: string; agents: number; calls: number; scores: Record<string, ScoreAvg> }[];
+  no_agent: { calls: number; scored: number }; total_calls: number;
+}
+export interface TrendPoint { week: string; avg_pct: number | null; calls: number }
+export interface AgentCriterion {
+  key: string; name: string; counts: Record<QaStatus, number>; judged: number;
+  pass_pct: number | null; missed_pct: number | null; peer_pass_pct: number | null; peer_judged: number;
+}
+export interface AgentScorecard extends ScorecardRef {
+  agent: ScoreAvg | undefined; peers: ScoreAvg | undefined; everyone: ScoreAvg | undefined;
+  trend: TrendPoint[]; peer_trend: TrendPoint[]; criteria: AgentCriterion[];
+}
+export interface AgentDetail {
+  agent: string; team: string | null; window: WindowInfo; few_calls: number; compare_label: string;
+  calls: number; scored_calls: number; talk_s: number; avg_call_s: number | null; resolution: Record<string, number>;
+  scorecards: AgentScorecard[];
+  recent: { id: number; filename: string; imported_at: string; duration_s: number | null; intent: string | null;
+    resolution_status: Resolution | null; scores: { scorecard_id: number; name: string; pct: number | null }[] }[];
+}
+export interface People { agent_ref?: string | null; team_ref?: string | null }
+
+export type UserRole = "admin" | "manager" | "agent";
+export interface AppUser {
+  id: number; username: string; display_name: string; role: UserRole; agent_name: string | null; active: boolean;
+  created_at: string; last_login_at: string | null;
+}
+export interface AuthState { setup_required: boolean; user: AppUser | null }
+export interface AuditEntry {
+  id: number; at: string; username: string | null; action: string; target: string | null; detail: Record<string, unknown>; ip: string | null;
+}
+
+/** Fired when the server says the session is gone, so the app can show the sign-in screen. */
+export const SIGNED_OUT_EVENT = "callintel:signed-out";
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
+  if (res.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
     try {
@@ -239,10 +290,33 @@ const json = (method: string, body: unknown): RequestInit => ({
 });
 
 export const api = {
+  authState: () => request<AuthState>("/api/auth/state"),
+  setup: (b: { username: string; display_name: string; password: string }) => request<{ user: AppUser }>("/api/auth/setup", json("POST", b)),
+  login: (username: string, password: string) => request<{ user: AppUser }>("/api/auth/login", json("POST", { username, password })),
+  logout: () => request<void>("/api/auth/logout", { method: "POST" }),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ ok: boolean }>("/api/auth/password", json("POST", { current_password, new_password })),
+  users: () => request<AppUser[]>("/api/users"),
+  createUser: (b: { username: string; display_name: string; role: UserRole; agent_name: string | null; password: string }) =>
+    request<AppUser>("/api/users", json("POST", b)),
+  updateUser: (id: number, b: Partial<Pick<AppUser, "display_name" | "role" | "agent_name" | "active">>) =>
+    request<AppUser>(`/api/users/${id}`, json("PATCH", b)),
+  resetPassword: (id: number, password: string) => request<{ ok: boolean }>(`/api/users/${id}/password`, json("POST", { password })),
+  audit: (p: { before_id?: number; action?: string; username?: string }) => {
+    const qs = new URLSearchParams(Object.entries(p).filter(([, v]) => v != null && v !== "").map(([k, v]) => [k, String(v)]));
+    return request<AuditEntry[]>(`/api/audit?${qs}`);
+  },
   calls: (params: { status?: string; q?: string }) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v) as [string, string][]);
     return request<{ total: number; items: CallSummary[] }>(`/api/calls?${qs}`);
   },
+  callStats: () => request<CallStats>("/api/calls/stats"),
+  setCallPeople: (id: number, body: People) => request<{ id: number } & People>(`/api/calls/${id}`, json("PATCH", body)),
+  assignPeople: (callIds: number[], body: People) => request<{ updated: number }>("/api/calls/assign", json("POST", { call_ids: callIds, ...body })),
+  agents: (window: string) => request<AgentsOverview>(`/api/agents?window=${encodeURIComponent(window)}`),
+  agentDetail: (name: string, window: string) =>
+    request<AgentDetail>(`/api/agents/detail?name=${encodeURIComponent(name)}&window=${encodeURIComponent(window)}`),
+  agentNames: () => request<{ agents: string[]; teams: string[] }>("/api/agents/names"),
   call: (id: number) => request<CallDetail>(`/api/calls/${id}`),
   upload: (files: File[]) => {
     const fd = new FormData();

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from callintel import __version__, config
-from callintel.api import admin, calls, events, insights_api, qa
+from callintel import __version__, auth, config
+from callintel.api import admin, agents_api, auth_api, calls, events, insights_api, qa
 
 log = logging.getLogger("callintel")
 
@@ -40,11 +41,26 @@ def create_app(start_worker: bool = False, start_scanner: bool = False, start_in
             app.state.worker.shutdown()
 
     app = FastAPI(title="Call Intelligence", version=__version__, lifespan=lifespan)
-    app.include_router(calls.router)
-    app.include_router(admin.router)
-    app.include_router(events.router)
-    app.include_router(qa.router)
-    app.include_router(insights_api.router)
+
+    @app.middleware("http")
+    async def same_origin_writes(request: Request, call_next):
+        """Refuse changes sent from another website (the session cookie would otherwise ride along)."""
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+            origin = request.headers.get("origin")
+            if origin and urlsplit(origin).netloc != request.headers.get("host"):
+                return JSONResponse({"detail": "Request from another site refused."}, status_code=403)
+        return await call_next(request)
+
+    # Everything under /api needs a signed-in user, except sign-in itself and the health check.
+    # Stricter checks (manager, admin, an agent's own calls) sit on the individual endpoints.
+    signed_in = [Depends(auth.require_user)]
+    app.include_router(auth_api.router)
+    app.include_router(calls.router, dependencies=signed_in)
+    app.include_router(admin.router, dependencies=signed_in)
+    app.include_router(events.router, dependencies=signed_in)
+    app.include_router(qa.router, dependencies=signed_in)
+    app.include_router(insights_api.router, dependencies=[Depends(auth.require_manager)])
+    app.include_router(agents_api.router, dependencies=signed_in)
 
     @app.get("/api/health")
     def health():

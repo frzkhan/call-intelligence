@@ -3,14 +3,15 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from callintel import jobs, scorecards
+from callintel import auth, jobs, scorecards
 from callintel import models as m
 from callintel.api.serialize import iso, job_dict
+from callintel.auth import Admin, Manager
 from callintel.db import get_db
 from callintel.models import (
     Call,
@@ -63,16 +64,19 @@ def templates():
 
 
 @router.post("/scorecards", status_code=201)
-def create_scorecard(body: ScorecardIn, db: DB):
+def create_scorecard(body: ScorecardIn, db: DB, _: Admin, request: Request):
     sc = scorecards.create(db, body)
+    db.flush()
+    auth.record(db, request, "scorecard_created", target=f"scorecard:{sc.id}", name=sc.name)
     db.commit()
     return scorecard_dict(db, sc)
 
 
 @router.put("/scorecards/{sid}")
-def update_scorecard(sid: int, body: ScorecardIn, db: DB):
+def update_scorecard(sid: int, body: ScorecardIn, db: DB, _: Admin, request: Request):
     """Changed content becomes a new version; calls already scored keep the version they used."""
     sc = scorecards.update(db, _scorecard_or_404(db, sid), body)
+    auth.record(db, request, "scorecard_changed", target=f"scorecard:{sc.id}", name=sc.name)
     db.commit()
     return scorecard_dict(db, sc)
 
@@ -82,18 +86,20 @@ class ScorecardPatch(BaseModel):
 
 
 @router.patch("/scorecards/{sid}")
-def toggle_scorecard(sid: int, body: ScorecardPatch, db: DB):
+def toggle_scorecard(sid: int, body: ScorecardPatch, db: DB, _: Admin, request: Request):
     sc = _scorecard_or_404(db, sid)
     sc.enabled = body.enabled
+    auth.record(db, request, "scorecard_changed", target=f"scorecard:{sc.id}", name=sc.name, auto_scoring=sc.enabled)
     db.commit()
     return scorecard_dict(db, sc)
 
 
 @router.delete("/scorecards/{sid}", status_code=204)
-def archive_scorecard(sid: int, db: DB):
+def archive_scorecard(sid: int, db: DB, _: Admin, request: Request):
     """Removed from use. Evaluations made with it are kept."""
     sc = _scorecard_or_404(db, sid)
     sc.archived, sc.enabled = True, False
+    auth.record(db, request, "scorecard_removed", target=f"scorecard:{sc.id}", name=sc.name)
     db.commit()
 
 
@@ -102,7 +108,7 @@ class EvaluateIn(BaseModel):
 
 
 @router.post("/calls/{call_id}/evaluate")
-def evaluate_call(call_id: int, body: EvaluateIn, db: DB):
+def evaluate_call(call_id: int, body: EvaluateIn, db: DB, _: Manager):
     call = db.get(Call, call_id)
     if not call:
         raise HTTPException(404, "Call not found")
@@ -134,7 +140,7 @@ class OverrideIn(BaseModel):
 
 
 @router.patch("/criterion-evaluations/{item_id}")
-def override_criterion(item_id: int, body: OverrideIn, db: DB):
+def override_criterion(item_id: int, body: OverrideIn, db: DB, _: Manager, request: Request):
     """A reviewer's judgment, stored next to (never over) the AI's."""
     it = db.get(CriterionEvaluation, item_id)
     if not it:
@@ -146,6 +152,9 @@ def override_criterion(item_id: int, body: OverrideIn, db: DB):
     else:
         it.override_status, it.override_score = body.status, body.score
         it.override_reason, it.override_at = body.reason.strip(), utcnow()
+    ev = db.get(CallEvaluation, it.evaluation_id)
+    auth.record(db, request, "score_overridden" if body.status else "override_removed", target=f"call:{ev.call_id}",
+                criterion_item=it.id, status=body.status, reason=body.reason.strip() if body.reason else None)
     db.commit()
     ev = db.get(CallEvaluation, it.evaluation_id)
     return {"score": scorecards.score(ev.items), "item_id": it.id}

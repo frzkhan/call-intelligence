@@ -1,10 +1,12 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type Answered, type CallDetail, type EvalItem, type Finding, type QaEntry, type QaStatus, type Role, type Segment, type Speaker, type Statement } from "../api";
-import { Calendar, ChevronRight, Clock, FileAudio, HardDrive, Hash, RotateCcw, User } from "lucide-react";
+import { api, type People, type Answered, type CallDetail, type EvalItem, type Finding, type QaEntry, type QaStatus, type Role, type Segment, type Speaker, type Statement } from "../api";
+import { Calendar, ChevronDown, ChevronRight, Clock, FileAudio, Hash, RotateCcw, User } from "lucide-react";
 import { ErrorText, StatusBadge } from "../components";
-import { bytes, clock, dateTime, isActive, QA_LABEL, qaTone, RESOLUTION_LABEL, resolutionTone, ROLE_LABEL, scoreTone, speakerColor, STAGE_LABEL } from "../format";
+import { PeopleForm } from "../people";
+import { useAccess } from "../auth";
+import { bytes, clock, dateTime, isActive, QA_LABEL, qaTone, RESOLUTION_LABEL, resolutionTone, ROLE_LABEL, scoreTone, speakerColor, STAGE_LABEL, voiceName } from "../format";
 
 export default function CallDetailPage() {
   const id = Number(useParams().id);
@@ -17,8 +19,14 @@ export default function CallDetailPage() {
   const retry = useMutation({ mutationFn: api.retry, onSettled: refresh });
   const cancel = useMutation({ mutationFn: api.cancel, onSettled: refresh });
   const reprocess = useMutation({ mutationFn: () => api.reprocess(id), onSettled: refresh });
+  const { manage } = useAccess();
+  const [editPeople, setEditPeople] = useState(false);
+  const people = useMutation({
+    mutationFn: (p: People) => api.setCallPeople(id, p),
+    onSuccess: () => { setEditPeople(false); refresh(); qc.invalidateQueries({ queryKey: ["agents"] }); qc.invalidateQueries({ queryKey: ["agent-names"] }); },
+  });
 
-  if (call.isLoading) return <div className="page"><div className="skeleton" style={{ height: 64 }} /><div className="skeleton" style={{ height: 240 }} /></div>;
+  if (call.isLoading) return <div className="page"><div className="skeleton skeleton-h64" /><div className="skeleton skeleton-h240" /></div>;
   if (call.error || !call.data) return <div className="page"><ErrorText error={call.error ?? "Not found"} /></div>;
   const c = call.data;
   const job = c.latest_job; // latest transcription attempt (analysis jobs are shown in the overview)
@@ -32,22 +40,32 @@ export default function CallDetailPage() {
           <ul className="meta-chips">
             <li><Clock size={13} aria-hidden />{clock(c.duration_s)}</li>
             <li><Calendar size={13} aria-hidden />{dateTime(c.imported_at)}</li>
-            <li><HardDrive size={13} aria-hidden />{c.codec?.toUpperCase()} {c.sample_rate ? `${c.sample_rate / 1000} kHz` : ""}{c.channels ? ` · ${c.channels === 1 ? "mono" : `${c.channels} ch`}` : ""} · {bytes(c.file_size)}</li>
-            {c.agent_ref && <li><User size={13} aria-hidden />{c.agent_ref}</li>}
+            <li>
+              <button className={`chip-btn ${c.agent_ref ? "" : "empty"}`} onClick={() => setEditPeople(!editPeople)} title="Change who handled this call" disabled={!manage}>
+                <User size={13} aria-hidden />{c.agent_ref ? `${c.agent_ref}${c.team_ref ? ` · ${c.team_ref}` : ""}` : "Set agent"}
+              </button>
+            </li>
+            {c.agent_ref && <li><Link to={`/agents/${encodeURIComponent(c.agent_ref)}`}>Agent report</Link></li>}
             {c.external_call_id && <li><Hash size={13} aria-hidden />{c.external_call_id}</li>}
           </ul>
         </div>
         <div className="page-header-actions">
           <StatusBadge status={c.status} progress={job?.progress} />
-          {job && isActive(job.status) && !job.cancel_requested && <button className="quiet" onClick={() => cancel.mutate(job.id)}>Cancel</button>}
-          {job && (job.status === "failed" || job.status === "cancelled") && <button onClick={() => retry.mutate(job.id)}>Retry</button>}
-          {job && !isActive(job.status) && (
+          {manage && job && isActive(job.status) && !job.cancel_requested && <button className="quiet" onClick={() => cancel.mutate(job.id)}>Cancel</button>}
+          {manage && job && (job.status === "failed" || job.status === "cancelled") && <button onClick={() => retry.mutate(job.id)}>Retry</button>}
+          {manage && job && !isActive(job.status) && (
             <button className="quiet" onClick={() => reprocess.mutate()} title="Run transcription and speaker separation again with the current settings. The existing transcript is kept until the new one is ready.">
-              <RotateCcw size={14} /> Reprocess
+              <RotateCcw size={14} /> Process again
             </button>
           )}
         </div>
       </header>
+      {editPeople && (
+        <div className="card people-card">
+          <PeopleForm initial={{ agent_ref: c.agent_ref, team_ref: c.team_ref }} onSave={(p) => people.mutate(p)} onCancel={() => setEditPeople(false)}
+            saving={people.isPending} error={people.error} note="Used for agent reports. Many calls at once: select them on the Calls page." />
+        </div>
+      )}
       <ErrorText error={retry.error || cancel.error || reprocess.error} />
       {job?.status === "failed" && <div className="banner error">Processing failed: {job.error}</div>}
       {job?.cancel_requested && isActive(job.status) && <div className="banner">Cancelling after the current step finishes…</div>}
@@ -72,16 +90,17 @@ function Review({ call }: { call: CallDetail }) {
     const el = audio.current;
     const t = startAt != null ? Number(startAt) : NaN;
     if (!el || !isFinite(t)) return;
-    const go = () => {
-      el.currentTime = t;
-      const idx = segs.findIndex((s, i) => s.start <= t + 0.05 && (i === segs.length - 1 || segs[i + 1].start > t + 0.05));
-      if (idx >= 0) {
-        setActive(idx);
-        setTimeout(() => listRef.current?.querySelector(`[data-idx="${idx}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
-      }
-    };
-    if (el.readyState >= 1) go(); else el.addEventListener("loadedmetadata", go, { once: true });
-    return () => el.removeEventListener("loadedmetadata", go);
+    // Highlight the line now. The audio isn't loaded until play is pressed, so the seek is applied then
+    // (and set right away too: browsers keep it as the start position for the first load).
+    const idx = segs.findIndex((s, i) => s.start <= t + 0.05 && (i === segs.length - 1 || segs[i + 1].start > t + 0.05));
+    if (idx >= 0) {
+      setActive(idx);
+      setTimeout(() => listRef.current?.querySelector(`[data-idx="${idx}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
+    }
+    const seekThere = () => { el.currentTime = t; };
+    seekThere();
+    if (el.readyState < 1) el.addEventListener("loadedmetadata", seekThere, { once: true });
+    return () => el.removeEventListener("loadedmetadata", seekThere);
   }, [startAt, segs]);
 
   const speakerIndex = useMemo(() => new Map(call.speakers.map((s, i) => [s.id, i])), [call.speakers]);
@@ -126,40 +145,41 @@ function Review({ call }: { call: CallDetail }) {
   return (
     <div className="review">
       <div className="player">
-        <audio ref={audio} controls preload="metadata" src={api.audioUrl(call.id)} />
+        {/* No preload: the recording is only fetched (and logged as played) when someone presses play. */}
+        <audio ref={audio} controls preload="none" src={api.audioUrl(call.id)} />
         <label className="follow"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow playback</label>
       </div>
 
-      {call.current_job_id && <Overview call={call} jump={jump} />}
-      {call.current_job_id && <Quality call={call} jump={jump} />}
+      <div className={`review-layout ${call.current_job_id ? "" : "single"}`}>
+        {call.current_job_id && <div className="area-overview"><Overview call={call} jump={jump} /></div>}
 
-      <div className="review-grid">
-        <section className="transcript card">
-          <div className="card-head compact"><h2>Transcript</h2><span className="muted small">{segs.length} lines · click a line to play it</span></div>
-          {segs.length === 0 ? (
-            <p className="empty">
-              {isActive(call.status) ? `${STAGE_LABEL[call.status]}… the transcript will appear here when processing finishes.` : "No transcript yet."}
-            </p>
-          ) : (
-            <ol ref={listRef} className="segments">
-              {segs.map((s, i) => (
-                <SegmentRow
-                  key={s.id}
-                  seg={s}
-                  active={i === active}
-                  speakers={call.speakers}
-                  color={speakerColor(s.speaker_id ? speakerIndex.get(s.speaker_id) ?? 0 : 0)}
-                  onSeek={() => seek(s)}
-                  callId={call.id}
-                />
-              ))}
-            </ol>
-          )}
-        </section>
-
-        <aside className="side">
+        <aside className="area-side">
           <SpeakersPanel call={call} />
+          <section className="transcript card">
+            <div className="card-head compact"><h2>Transcript</h2><span className="muted small">{segs.length} lines · click a line to play it</span></div>
+            {segs.length === 0 ? (
+              <p className="empty">
+                {isActive(call.status) ? `${STAGE_LABEL[call.status]}… the transcript will appear here when processing finishes.` : "No transcript yet."}
+              </p>
+            ) : (
+              <ol ref={listRef} className="segments">
+                {segs.map((s, i) => (
+                  <SegmentRow
+                    key={s.id}
+                    seg={s}
+                    active={i === active}
+                    speakers={call.speakers}
+                    color={speakerColor(s.speaker_id ? speakerIndex.get(s.speaker_id) ?? 0 : 0)}
+                    onSeek={() => seek(s)}
+                    callId={call.id}
+                  />
+                ))}
+              </ol>
+            )}
+          </section>
         </aside>
+
+        {call.current_job_id && <div className="area-quality"><Quality call={call} jump={jump} /></div>}
       </div>
     </div>
   );
@@ -167,7 +187,7 @@ function Review({ call }: { call: CallDetail }) {
 
 function speakerName(s: Speaker | undefined) {
   if (!s) return "Unknown";
-  return s.role === "unknown" ? s.label.replace("SPEAKER_", "Speaker ") : ROLE_LABEL[s.role];
+  return s.role === "unknown" ? voiceName(s.label) : ROLE_LABEL[s.role];
 }
 
 function SegmentRow(props: {
@@ -180,6 +200,7 @@ function SegmentRow(props: {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["call", callId] }),
   });
   const lowConf = seg.confidence != null && seg.confidence < 0.5;
+  const { manage } = useAccess();
 
   return (
     <li data-idx={seg.idx} className={`seg ${active ? "active" : ""}`} onClick={onSeek}>
@@ -194,9 +215,10 @@ function SegmentRow(props: {
             value={seg.speaker_id ?? ""}
             onChange={(e) => move.mutate(Number(e.target.value))}
             aria-label="Speaker for this line"
+            disabled={!manage}
             title="Change who said this line"
           >
-            {speakers.map((s) => <option key={s.id} value={s.id}>{speakerName(s)}{s.role !== "unknown" ? ` (${s.label})` : ""}</option>)}
+            {speakers.map((s) => <option key={s.id} value={s.id}>{speakerName(s)}{s.role !== "unknown" ? ` (${voiceName(s.label)})` : ""}</option>)}
           </select>
           {seg.edited && <span className="tag">corrected</span>}
           {lowConf && <span className="tag warn" title={`Average word confidence ${(seg.confidence! * 100).toFixed(0)}%`}>low confidence</span>}
@@ -237,9 +259,20 @@ function SpeakersPanel({ call }: { call: CallDetail }) {
     setRole.mutate({ id: b.id, role: a.role });
   };
 
+  const { manage } = useAccess();
+  const confirmed = spk.length > 0 && (!manage || spk.every((s) => s.role !== "unknown" && s.role_source === "manual"));
   return (
-    <section className="card speakers-card">
-      <div className="card-head compact"><h2>Speakers</h2></div>
+    <details className="card speakers-card" open={!confirmed}>
+      <summary className="card-head compact">
+        <h2>Speakers</h2>
+        <span className={`small ${confirmed ? "muted" : "warn-text"}`}>
+          {spk.length === 0 ? "" : confirmed ? spk.map((s) => `${voiceName(s.label)}: ${ROLE_LABEL[s.role]}`).join(" · ") : "Confirm who is the agent"}
+        </span>
+        <ChevronDown size={15} className="chev" aria-hidden />
+      </summary>
+      {spk.length > 0 && !confirmed && (
+        <p className="speakers-why">Tell us which voice is your agent, so scores and talk time are about the right person.</p>
+      )}
       {spk.length === 0 ? (
         <p className="muted small">Speakers appear after processing.</p>
       ) : (
@@ -251,14 +284,14 @@ function SpeakersPanel({ call }: { call: CallDetail }) {
                 <li key={s.id}>
                   <div className="spk-head">
                     <span className="dot" style={{ background: speakerColor(i) }} />
-                    <strong>{s.label}</strong>
+                    <strong title={s.label}>{voiceName(s.label)}</strong>
                     {s.role_source === "heuristic" && s.role !== "unknown" && <span className="tag ai" title="Suggested by the analysis from what this voice says. Confirm or change it.">AI suggestion</span>}
                     <span className="muted small">{clock(talk.get(s.id) ?? 0)} speaking</span>
                   </div>
                   {sample && <p className="sample" dir="auto" lang="ur">“{sample.text.slice(0, 80)}{sample.text.length > 80 ? "…" : ""}”</p>}
-                  <div className="role-buttons" role="radiogroup" aria-label={`Role for ${s.label}`}>
+                  <div className="role-buttons" role="radiogroup" aria-label={`Role for ${voiceName(s.label)}`}>
                     {(["agent", "customer", "other"] as Role[]).map((r) => (
-                      <button key={r} role="radio" aria-checked={s.role === r} className={s.role === r ? "selected" : ""} onClick={() => assign(s, s.role === r && s.role_source === "manual" ? "unknown" : r)}>
+                      <button key={r} role="radio" aria-checked={s.role === r} className={s.role === r ? "selected" : ""} disabled={!manage} onClick={() => assign(s, s.role === r && s.role_source === "manual" ? "unknown" : r)}>
                         {ROLE_LABEL[r]}
                       </button>
                     ))}
@@ -267,28 +300,32 @@ function SpeakersPanel({ call }: { call: CallDetail }) {
               );
             })}
           </ul>
-          <div className="row">
+          {manage && <div className="row">
             {suggested.length > 0 && <button className="small-btn" onClick={confirmAll}>Confirm suggested roles</button>}
             {spk.length === 2 && spk.some((s) => s.role !== "unknown") && (
               <button className="quiet small-btn" onClick={swap}>Swap roles</button>
             )}
-          </div>
+          </div>}
           <ErrorText error={setRole.error} />
         </>
       )}
       <p className="note">
-        Speaker labels only separate the voices in this recording. They do not identify who a person is, and SPEAKER_00 is not always the agent. Listen and set the roles yourself.
+        The app can tell voices apart, but not who they are. Speaker 1 isn't always the agent: play a line to check.
       </p>
-    </section>
+    </details>
   );
 }
 
 function JobHistory({ call }: { call: CallDetail }) {
-  if (call.jobs.length === 0) return null;
+  const c = call;
   return (
     <details className="card history">
-      <summary>Processing history ({call.jobs.length})</summary>
-      <table>
+      <summary>Technical details</summary>
+      <p className="tech-file">
+        Original file: {c.original_filename} · {c.codec?.toUpperCase() ?? "?"}
+        {c.sample_rate ? ` · ${c.sample_rate / 1000} kHz` : ""}{c.channels ? ` · ${c.channels === 1 ? "mono" : `${c.channels} channels`}` : ""} · {bytes(c.file_size)}
+      </p>
+      {call.jobs.length > 0 && <table>
         <thead>
           <tr><th>Job</th><th>Type</th><th>Status</th><th>Started</th><th>Model</th><th>Timing</th><th>Details</th></tr>
         </thead>
@@ -321,7 +358,7 @@ function JobHistory({ call }: { call: CallDetail }) {
             );
           })}
         </tbody>
-      </table>
+      </table>}
     </details>
   );
 }
@@ -337,6 +374,7 @@ function Overview({ call, jump }: { call: CallDetail; jump: (idx: number) => voi
   const analyze = useMutation({ mutationFn: () => api.analyze(call.id), onSettled: refresh });
   const retry = useMutation({ mutationFn: api.retry, onSettled: refresh });
   const cancel = useMutation({ mutationFn: api.cancel, onSettled: refresh });
+  const { manage } = useAccess();
 
   const a = call.analysis;
   const aj = call.analysis_job;
@@ -357,24 +395,24 @@ function Overview({ call, jump }: { call: CallDetail; jump: (idx: number) => voi
             {r && <span className={`badge ${resolutionTone(r.resolution_status)}`}>{RESOLUTION_LABEL[r.resolution_status]}</span>}
           </div>
           {running && (
-            <p className="muted"><span className="spinner" /> {aj.status === "queued" ? "Waiting to analyse the conversation…" : `Analysing the conversation with ${String(aj.config.analysis?.model ?? "the local model")}…`}
-              {!aj.cancel_requested && <button className="link" onClick={() => cancel.mutate(aj.id)}>Cancel</button>}</p>
+            <p className="muted"><span className="spinner" /> {aj.status === "queued" ? "Waiting to write the AI summary…" : "Writing the AI summary…"}
+              {manage && !aj.cancel_requested && <button className="link" onClick={() => cancel.mutate(aj.id)}>Cancel</button>}</p>
           )}
           {failed && (
             <div className="banner error">
               Analysis failed: {aj.error}
-              <div className="row" style={{ marginTop: 8 }}><button onClick={() => retry.mutate(aj.id)} disabled={retry.isPending}>Retry analysis</button></div>
+              {manage && <div className="row mt-8"><button onClick={() => retry.mutate(aj.id)} disabled={retry.isPending}>Retry analysis</button></div>}
             </div>
           )}
           {skipped && <p className="muted">{String(aj.result_meta?.skipped)}</p>}
           {a?.stale && !running && (
             <div className="banner">
               Speaker roles or line speakers changed after this analysis, so it may describe the wrong person.{" "}
-              <button className="link" onClick={() => analyze.mutate()} disabled={busy}>Analyse again</button>
+              {manage && <button className="link" onClick={() => analyze.mutate()} disabled={busy}>Redo AI summary</button>}
             </div>
           )}
           {!a && !running && !failed && !skipped && (
-            <p className="muted">This call hasn't been analysed yet. <button className="link" onClick={() => analyze.mutate()} disabled={busy}>Analyse now</button></p>
+            <p className="muted">There's no AI summary for this call yet. {manage && <button className="link" onClick={() => analyze.mutate()} disabled={busy}>Create AI summary</button>}</p>
           )}
           {r && (
             <>
@@ -402,8 +440,8 @@ function Overview({ call, jump }: { call: CallDetail; jump: (idx: number) => voi
       )}
       {a && (
         <p className="note">
-          AI-generated by {a.model} on this computer, {dateTime(a.created_at)}. Check it against the recording: click a time to hear that moment.{" "}
-          {!a.stale && <button className="link" onClick={() => analyze.mutate()} disabled={busy}>Analyse again</button>}
+          <span title={`Model: ${a.model}`}>Written by the AI on this computer</span>, {dateTime(a.created_at)}. Check it against the recording: click a time to hear that moment.{" "}
+          {manage && !a.stale && <button className="link" onClick={() => analyze.mutate()} disabled={busy}>Redo AI summary</button>}
         </p>
       )}
     </section>
@@ -500,6 +538,7 @@ function Quality({ call, jump }: { call: CallDetail; jump: (idx: number) => void
     qc.invalidateQueries({ queryKey: ["calls"] });
   };
   const evaluate = useMutation({ mutationFn: (sid: number) => api.evaluate(call.id, sid), onSettled: refresh });
+  const { manage } = useAccess();
   const [pick, setPick] = useState<number | "">("");
   const available = (cards.data ?? []).filter((sc) => sc.version_id);
   const transcribing = isActive(call.status);
@@ -508,7 +547,7 @@ function Quality({ call, jump }: { call: CallDetail; jump: (idx: number) => void
     return (
       <section className="card qa">
         <div className="card-head compact"><h2>Quality score</h2></div>
-        <p className="muted">No scorecards yet. <Link to="/settings/scorecards">Create one in Settings</Link> to have the AI score calls against your own criteria.</p>
+        <p className="muted">No scorecards yet.{manage && <> <Link to="/scorecards">Create a scorecard</Link> to have the AI score calls against your own criteria.</>}</p>
       </section>
     );
   }
@@ -516,7 +555,7 @@ function Quality({ call, jump }: { call: CallDetail; jump: (idx: number) => void
     <section className="card qa" aria-label="Quality scores">
       <div className="section-head">
         <h2>Quality score</h2>
-        {available.length > 0 && (
+        {manage && available.length > 0 && (
           <div className="row">
             <select aria-label="Scorecard" value={pick} onChange={(e) => setPick(e.target.value ? Number(e.target.value) : "")}>
               <option value="">Score with…</option>
@@ -539,12 +578,17 @@ function QaCard({ q, call, jump, onRescore, rescoreDisabled }: {
   const refresh = () => qc.invalidateQueries({ queryKey: ["call", call.id] });
   const retry = useMutation({ mutationFn: api.retry, onSettled: refresh });
   const cancel = useMutation({ mutationFn: api.cancel, onSettled: refresh });
+  const { manage } = useAccess();
   const ev = q.evaluation;
   const job = q.job;
   const running = job && isActive(job.status);
   const failed = job?.status === "failed" && (!ev || job.id > ev.job_id);
   const s = ev?.score;
   const overridden = ev && ev.items.some((i) => i.override);
+  // What a reviewer needs to look at comes first; passes and "doesn't apply" sit behind a toggle.
+  const attention = ev ? ev.items.filter((i) => i.status === "fail" || i.status === "partial" || i.status === "uncertain") : [];
+  const rest = ev ? ev.items.filter((i) => !attention.includes(i)) : [];
+  const [showRest, setShowRest] = useState(false);
 
   return (
     <div className="qa-card">
@@ -552,10 +596,13 @@ function QaCard({ q, call, jump, onRescore, rescoreDisabled }: {
         <div>
           <h3>{q.scorecard_name}{ev && <span className="muted small"> · version {ev.version}</span>}{q.archived && <span className="tag">removed</span>}</h3>
           {s && (
-            <p className="muted small">
-              {s.points} of {s.max} points · judged criteria cover {Math.round(s.coverage_pct)}% of the scorecard's weight
-              {s.counts.not_applicable > 0 && ` · ${s.counts.not_applicable} not applicable`}
-              {s.counts.uncertain > 0 && ` · ${s.counts.uncertain} uncertain`}
+            <p className="qa-counts small">
+              <span className="muted">{+s.points.toFixed(1)} of {s.max} points</span>
+              {s.counts.pass > 0 && <span className="ok-t">{s.counts.pass} passed</span>}
+              {s.counts.partial > 0 && <span className="warn-t">{s.counts.partial} partly</span>}
+              {s.counts.fail > 0 && <span className="bad-t">{s.counts.fail} failed</span>}
+              {s.counts.not_applicable > 0 && <span className="muted">{s.counts.not_applicable} didn't apply to this call</span>}
+              {s.counts.uncertain > 0 && <span className="muted">{s.counts.uncertain} couldn't be judged</span>}
             </p>
           )}
         </div>
@@ -567,22 +614,40 @@ function QaCard({ q, call, jump, onRescore, rescoreDisabled }: {
         )}
       </div>
       {running && <p className="muted"><span className="spinner" /> {job.status === "queued" ? "Waiting to score…" : "Scoring the call against this scorecard…"}
-        {!job.cancel_requested && <button className="link" onClick={() => cancel.mutate(job.id)}>Cancel</button>}</p>}
+        {manage && !job.cancel_requested && <button className="link" onClick={() => cancel.mutate(job.id)}>Cancel</button>}</p>}
       {failed && (
         <div className="banner error">Scoring failed: {job.error}
-          <div className="row" style={{ marginTop: 8 }}><button onClick={() => retry.mutate(job.id)} disabled={retry.isPending}>Retry</button></div>
+          {manage && <div className="row mt-8"><button onClick={() => retry.mutate(job.id)} disabled={retry.isPending}>Retry</button></div>}
         </div>
       )}
-      {ev?.stale && !running && <div className="banner">Speaker roles or line speakers changed after this was scored, so it may judge the wrong person. <button className="link" onClick={onRescore} disabled={rescoreDisabled}>Score again</button></div>}
+      {ev?.stale && !running && <div className="banner">Speaker roles or line speakers changed after this was scored, so it may judge the wrong person. {manage && <button className="link" onClick={onRescore} disabled={rescoreDisabled}>Score again</button>}</div>}
       {s && s.pct == null && <p className="muted small">None of the criteria could be judged on this call, so there is no score.</p>}
       {ev && (
         <>
-          <ul className="qa-items">
-            {ev.items.map((it) => <QaItem key={it.id} it={it} segs={call.segments} jump={jump} callId={call.id} />)}
-          </ul>
+          {attention.length > 0 ? (
+            <ul className="qa-items">
+              {attention.map((it) => <QaItem key={it.id} it={it} segs={call.segments} jump={jump} callId={call.id} />)}
+            </ul>
+          ) : <p className="qa-allgood ok-t">Nothing to fix on this scorecard.</p>}
+          {rest.length > 0 && (
+            <>
+              <button className="link small qa-toggle" onClick={() => setShowRest(!showRest)} aria-expanded={showRest}>
+                {showRest ? "Hide" : "Show"} {[
+                  rest.filter((i) => i.status === "pass").length && `${rest.filter((i) => i.status === "pass").length} passed`,
+                  rest.filter((i) => i.status === "not_applicable").length && `${rest.filter((i) => i.status === "not_applicable").length} that didn't apply`,
+                ].filter(Boolean).join(" and ")}
+                <ChevronDown size={13} className={showRest ? "flip" : ""} aria-hidden />
+              </button>
+              {showRest && (
+                <ul className="qa-items">
+                  {rest.map((it) => <QaItem key={it.id} it={it} segs={call.segments} jump={jump} callId={call.id} />)}
+                </ul>
+              )}
+            </>
+          )}
           <p className="note">
-            AI-scored by {ev.model} on this computer, {dateTime(ev.created_at)}. Points are calculated from each criterion's status: pass = full weight, partial = half, fail = 0; not applicable and uncertain are left out.{" "}
-            {!ev.stale && <button className="link" onClick={onRescore} disabled={rescoreDisabled || !!running}>Score again</button>}
+            <span title={`Model: ${ev.model}`}>Scored by the AI on this computer</span>, {dateTime(ev.created_at)}. Pass earns full points, partly earns half, fail earns none. Criteria that didn't apply or couldn't be judged are left out of the score.{" "}
+            {manage && !ev.stale && <button className="link" onClick={onRescore} disabled={rescoreDisabled || !!running}>Score again</button>}
           </p>
         </>
       )}
@@ -595,8 +660,9 @@ const CONF_LABEL = { high: "high confidence", medium: "medium confidence", low: 
 
 function QaItem({ it, segs, jump, callId }: { it: EvalItem; segs: Segment[]; jump: (i: number) => void; callId: number }) {
   const [open, setOpen] = useState(false);
+  const { manage } = useAccess();
   return (
-    <li className={`qa-item ${it.override ? "overridden" : ""}`}>
+    <li className={`qa-item st-${it.status} ${it.override ? "overridden" : ""}`}>
       <div className="qa-item-head">
         <span className={`badge ${qaTone(it.status)}`}>{QA_LABEL[it.status]}</span>
         <strong>{it.name}</strong>
@@ -619,7 +685,7 @@ function QaItem({ it, segs, jump, callId }: { it: EvalItem; segs: Segment[]; jum
           {it.override.score != null && ` (${it.override.score} points)`}: {it.override.reason} <span className="muted">· {dateTime(it.override.at)}</span>
         </p>
       )}
-      {open ? <OverrideForm it={it} callId={callId} onClose={() => setOpen(false)} /> : (
+      {!manage ? null : open ? <OverrideForm it={it} callId={callId} onClose={() => setOpen(false)} /> : (
         <button className="link small" onClick={() => setOpen(true)}>{it.override ? "Change review" : "Override"}</button>
       )}
     </li>
