@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Navigate, NavLink, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderOpen, Plug, Plus, RefreshCw } from "lucide-react";
-import { api, type ProcessingSettings, type Source } from "../api";
+import { api, type Policies, type ProcessingSettings, type Source } from "../api";
 import { ErrorText, PageHeader } from "../components";
 import { dateTime } from "../format";
 import { ActivitySection, UsersSection } from "./Users";
@@ -10,6 +10,7 @@ import { ActivitySection, UsersSection } from "./Users";
 const TABS = [
   { id: "sources", label: "Audio sources" },
   { id: "processing", label: "Processing" },
+  { id: "policies", label: "Policies" },
   { id: "users", label: "Users" },
   { id: "activity", label: "Activity" },
   { id: "system", label: "System" },
@@ -30,6 +31,7 @@ export default function SettingsPage() {
       </nav>
       {tab === "sources" && <SourcesSection />}
       {tab === "processing" && <ProcessingSection />}
+      {tab === "policies" && <PoliciesSection />}
       {tab === "users" && <UsersSection />}
       {tab === "activity" && <ActivitySection />}
       {tab === "system" && <SystemSection />}
@@ -98,7 +100,7 @@ function AddSource({ onDone }: { onDone: () => void }) {
         ))}
         <div className="type-card disabled" aria-disabled>
           <strong><Plug size={14} /> PBX / call-recording API</strong>
-          <span className="muted small">Coming later: pull recordings and agent metadata from your phone system.</span>
+          <span className="muted small">Not built yet: pull recordings and agent metadata from your phone system.</span>
         </div>
       </div>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
@@ -241,6 +243,11 @@ function ProcessingSection() {
             <label>At most<input type="number" min={1} max={10} placeholder="auto" value={s.diarization.max_speakers ?? ""} onChange={(e) => dia({ max_speakers: num(e.target.value) })} /></label>
           </div>
           <span className="hint">Leave blank to detect. Setting “exact” to 2 helps when every call is one agent and one customer.</span>
+          <label className="check">
+            <input type="checkbox" checked={s.diarization.channel_roles} onChange={(e) => dia({ channel_roles: e.target.checked })} />
+            Use recording channels when a call has two
+          </label>
+          <span className="hint">Stereo call recordings usually put the agent on one channel and the customer on the other. When the two channels really are separate, each voice is attributed exactly and speaker separation is skipped. Turn this off if your stereo files duplicate the same mix.</span>
         </fieldset>
         <AnalysisFields a={s.analysis} set={ana} />
         <ErrorText error={save.error} />
@@ -295,6 +302,79 @@ function AnalysisFields({ a, set }: { a: ProcessingSettings["analysis"]; set: (p
   );
 }
 
+function PoliciesSection() {
+  const qc = useQueryClient();
+  const saved = useQuery({ queryKey: ["policies"], queryFn: api.policies });
+  const [p, setP] = useState<Policies | null>(null);
+  useEffect(() => { if (saved.data) setP(saved.data); }, [saved.data]);
+  const save = useMutation({
+    mutationFn: api.savePolicies,
+    onSuccess: (d) => { qc.setQueryData(["policies"], d); },
+  });
+  if (!p) return <section className="card"><div className="card-body"><ErrorText error={saved.error} /></div></section>;
+
+  const ret = (patch: Partial<Policies["retention"]>) => setP({ ...p, retention: { ...p.retention, ...patch } });
+  const fl = (patch: Partial<Policies["flags"]>) => setP({ ...p, flags: { ...p.flags, ...patch } });
+  const dirty = JSON.stringify(p) !== JSON.stringify(saved.data);
+  const day = (v: string) => (v === "" ? null : Number(v));
+  const terms = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>Policies</h2>
+          <p>How long recordings are kept, and the words the risk checks look for. These run on this computer against the stored transcript.</p>
+        </div>
+      </div>
+      <form className="card-body form-stack" onSubmit={(e) => { e.preventDefault(); save.mutate(p); }}>
+        <fieldset>
+          <legend>Retention</legend>
+          <span className="hint">Leave blank to keep everything. Purges run hourly. Calls marked “keep for legal” are never deleted.</span>
+          <div className="grid2">
+            <label>Delete audio after (days)
+              <input type="number" min={1} max={3650} placeholder="keep everything" value={p.retention.audio_days ?? ""} onChange={(e) => ret({ audio_days: day(e.target.value) })} />
+            </label>
+            <label>Delete transcripts and scores after (days)
+              <input type="number" min={1} max={3650} placeholder="keep everything" value={p.retention.transcript_days ?? ""} onChange={(e) => ret({ transcript_days: day(e.target.value) })} />
+            </label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Risk flags</legend>
+          <label className="check"><input type="checkbox" checked={p.flags.enabled} onChange={(e) => fl({ enabled: e.target.checked })} /> Run the code checks on new calls and after analysis</label>
+          <label>Customer cancellation words <span className="muted small">(comma separated)</span>
+            <textarea rows={2} value={p.flags.cancel_terms.join(", ")} onChange={(e) => fl({ cancel_terms: terms(e.target.value) })} />
+          </label>
+          <label>Supervisor / escalation words
+            <textarea rows={2} value={p.flags.supervisor_terms.join(", ")} onChange={(e) => fl({ supervisor_terms: terms(e.target.value) })} />
+          </label>
+          <label>Promise, discount and refund words <span className="muted small">(agent side)</span>
+            <textarea rows={2} value={p.flags.promise_terms.join(", ")} onChange={(e) => fl({ promise_terms: terms(e.target.value) })} />
+          </label>
+          <label>Required phrases <span className="muted small">(optional; a call flags if none are heard, e.g. a recording disclosure)</span>
+            <textarea rows={2} value={p.flags.required_phrases.join(", ")} onChange={(e) => fl({ required_phrases: terms(e.target.value) })} />
+          </label>
+          <div className="grid2">
+            <label>Flag when the agent talks more than (%)
+              <input type="number" min={20} max={95} value={p.flags.max_agent_talk_pct} onChange={(e) => fl({ max_agent_talk_pct: Number(e.target.value) })} />
+            </label>
+            <label>Flag a turn longer than (seconds)
+              <input type="number" min={30} max={1800} value={p.flags.max_monologue_s} onChange={(e) => fl({ max_monologue_s: Number(e.target.value) })} />
+            </label>
+          </div>
+        </fieldset>
+        <ErrorText error={save.error} />
+        <div className="form-actions">
+          {save.isSuccess && !dirty && <span className="muted small">Saved</span>}
+          {dirty && <button type="button" className="quiet" onClick={() => setP(saved.data!)}>Discard changes</button>}
+          <button type="submit" disabled={!dirty || save.isPending}>Save policies</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
 function SystemSection() {
   const sys = useQuery({ queryKey: ["system"], queryFn: api.system });
   const d = sys.data;
@@ -318,6 +398,17 @@ function SystemSection() {
         </dd>
         <dt>Data folder</dt><dd className="mono small">{d.data_dir}</dd>
         <dt>Version</dt><dd>{d.version}</dd>
+        <dt>Backup</dt>
+        <dd className="row">
+          <a className="button-like quiet" href={api.backupUrl} download>Download backup (zip)</a>
+          <span className="muted small">Database snapshot, recordings and job outputs.</span>
+        </dd>
+        <dt>Exports</dt>
+        <dd className="row">
+          <a className="button-like quiet" href={api.exportCallsUrl} download>Calls CSV</a>
+          <a className="button-like quiet" href={api.exportEvaluationsUrl} download>Evaluations CSV</a>
+          <a className="button-like quiet" href={api.exportAuditUrl} download>Activity CSV</a>
+        </dd>
       </dl>
     </section>
   );

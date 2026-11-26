@@ -123,10 +123,18 @@ class Gathered:
     calls: dict[int, Call] = field(default_factory=dict)
 
 
-def _calls_in_window(db: Session, start: datetime | None, end: datetime) -> list[Call]:
+def _calls_in_window(db: Session, start: datetime | None, end: datetime,
+                     filters: dict[str, Any] | None = None) -> list[Call]:
     stmt = select(Call).where(Call.imported_at <= end)
     if start is not None:
         stmt = stmt.where(Call.imported_at >= start)
+    f = filters or {}
+    if f.get("agent"):
+        stmt = stmt.where(Call.agent_ref == f["agent"])
+    if f.get("team"):
+        stmt = stmt.where(Call.team_ref == f["team"])
+    if f.get("direction"):
+        stmt = stmt.where(Call.direction == f["direction"])
     return list(db.scalars(stmt.order_by(Call.imported_at)))
 
 
@@ -139,9 +147,10 @@ def _starts(db: Session, job_ids: list[int]) -> dict[tuple[int, int], float]:
     return out
 
 
-def gather(db: Session, topic: str, start: datetime | None, end: datetime) -> Gathered:
+def gather(db: Session, topic: str, start: datetime | None, end: datetime,
+           filters: dict[str, Any] | None = None) -> Gathered:
     g = Gathered()
-    calls = _calls_in_window(db, start, end)
+    calls = _calls_in_window(db, start, end, filters)
     g.calls_in_window = len(calls)
     g.calls = {c.id: c for c in calls}
     current = {c.current_job_id: c for c in calls if c.current_job_id}
@@ -343,8 +352,8 @@ def _a(noun: str) -> str:
 
 
 def theme_answer(db: Session, llm: LLM | None, question: str, topic: str, start: datetime | None, end: datetime,
-                 window_label: str, language: str = "en") -> dict[str, Any]:
-    g = gather(db, topic, start, end)
+                 window_label: str, language: str = "en", filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    g = gather(db, topic, start, end, filters)
     noun = TOPICS[topic]["noun"]
     groups = group(llm, question, noun, g.facts)
     themes = []
@@ -411,10 +420,10 @@ def _start_of(db: Session, call: Call, it: m.CriterionEvaluation) -> float | Non
 
 
 def agent_answer(db: Session, criterion_key: str | None, start: datetime | None, end: datetime,
-                 window_label: str) -> dict[str, Any]:
+                 window_label: str, filters: dict[str, Any] | None = None) -> dict[str, Any]:
     if not criterion_key:
         raise InsightError("Choose the QA criterion to compare agents on.")
-    calls = _calls_in_window(db, start, end)
+    calls = _calls_in_window(db, start, end, filters)
     rows: dict[str, dict[str, Any]] = {}
     name = criterion_key
     for call, it, crit in _evaluated_items(db, calls):
@@ -463,8 +472,9 @@ def agent_answer(db: Session, criterion_key: str | None, start: datetime | None,
             "coverage": {"calls_in_window": len(calls), "evaluations": total, "no_agent": unnamed}}
 
 
-def qa_failure_answer(db: Session, start: datetime | None, end: datetime, window_label: str) -> dict[str, Any]:
-    calls = _calls_in_window(db, start, end)
+def qa_failure_answer(db: Session, start: datetime | None, end: datetime, window_label: str,
+                      filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    calls = _calls_in_window(db, start, end, filters)
     rows: dict[str, dict[str, Any]] = {}
     for call, it, crit in _evaluated_items(db, calls):
         status, _ = scorecards.effective(it)
@@ -567,7 +577,6 @@ def plan(llm: LLM, question: str, criteria: list[dict[str, Any]]) -> dict[str, A
             "why": str(obj.get("why", ""))[:300] if isinstance(obj, dict) else ""}
 
 
-_NOT_NAMES = {"QA", "AI", "I", "OK", "SMS"}
 
 
 def named_terms(question: str) -> list[str]:
@@ -595,16 +604,17 @@ def criterion_from_hint(criteria: list[dict[str, Any]], hint: str | None) -> str
 
 
 def answer(db: Session, llm: LLM | None, question: str, topic: str, window: str,
-           criterion_key: str | None = None, language: str = "en", now: datetime | None = None) -> dict[str, Any]:
+           criterion_key: str | None = None, language: str = "en", now: datetime | None = None,
+           filters: dict[str, Any] | None = None) -> dict[str, Any]:
     if topic not in TOPICS:
         raise InsightError("This question can't be answered from the data stored for calls yet.")
     start, end, label = window_bounds(window, now)
     if topic == "agent_criterion":
-        res = agent_answer(db, criterion_key, start, end, label)
+        res = agent_answer(db, criterion_key, start, end, label, filters)
     elif topic == "qa_failures":
-        res = qa_failure_answer(db, start, end, label)
+        res = qa_failure_answer(db, start, end, label, filters)
     else:
-        res = theme_answer(db, llm, question, topic, start, end, label, language)
+        res = theme_answer(db, llm, question, topic, start, end, label, language, filters)
     res["window"] = {"key": window, "label": label, "from": start.isoformat() + "Z" if start else None,
                      "to": end.isoformat() + "Z", "basis": "import date"}
     res["topic_label"] = TOPICS[topic]["label"]
@@ -663,11 +673,14 @@ def execute_run(db: Session, run: m.InsightRun, llm: LLM | None, language: str =
                 + ", ".join(t["label"].lower() for t in TOPICS.values()) + "."), "narrative": params.get("plan_note")}
         else:
             stage("grouping")
-            run.result = answer(db, llm, run.question, run.topic, window, params.get("criterion_key"), language)
-            if params.get("restriction"):
+            filters = {k: params.get(k) for k in ("agent", "team", "direction") if params.get(k)}
+            run.result = answer(db, llm, run.question, run.topic, window, params.get("criterion_key"), language,
+                                filters=filters or None)
+            if params.get("restriction") and not filters:
                 # Answers cover every call in the period; say so instead of implying a filter was applied.
                 run.result["warning"] = (f"This question is about “{params['restriction']}”, but answers can't be "
-                                         f"narrowed to that yet. The answer below covers all calls in the period.")
+                                         f"narrowed to that yet. The answer below covers all calls in the period. "
+                                         "Use the agent or team filter to narrow by person or team.")
             cov = run.result.get("coverage", {})
             run.calls_covered = cov.get("covered", cov.get("calls_in_window"))
         run.status, run.error = "completed", None

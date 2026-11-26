@@ -18,7 +18,7 @@ from callintel.db import get_db
 from callintel.models import AudioSource, AudioSourceItem
 from callintel.pipeline.analyze import list_models
 from callintel.pipeline.asr import model_repo
-from callintel.settings import ProcessingSettings, get_processing, put_processing
+from callintel.settings import PoliciesSettings, ProcessingSettings, get_policies, get_processing, put_policies, put_processing
 from callintel.sources.base import SourceError
 from callintel.sources.registry import CONNECTORS, get_connector
 from callintel.sources.scanner import scan_source
@@ -42,6 +42,24 @@ def write_settings(body: ProcessingSettings, db: DB, _: Admin, request: Request)
     changed = sorted(f"{k}.{f}" for k, v in out.items() if isinstance(v, dict)
                      for f in v if before.get(k, {}).get(f) != v[f])
     auth.record(db, request, "settings_changed", fields=changed)
+    db.commit()
+    return out
+
+
+# --- retention, flags and required phrases -------------------------------------------------------
+
+@router.get("/policies")
+def read_policies(db: DB, _: Manager):
+    return get_policies(db).model_dump()
+
+
+@router.put("/policies")
+def write_policies(body: PoliciesSettings, db: DB, _: Admin, request: Request):
+    before = get_policies(db).model_dump()
+    out = put_policies(db, body).model_dump()
+    changed = sorted(f"{k}.{f}" for k, v in out.items() if isinstance(v, dict)
+                     for f in v if before.get(k, {}).get(f) != v[f])
+    auth.record(db, request, "policies_changed", fields=changed)
     db.commit()
     return out
 

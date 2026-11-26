@@ -8,7 +8,10 @@ import { useAccess } from "../auth";
 
 type Editing = { id: number | null; draft: ScorecardInput };
 
-const BLANK: ScorecardInput = { name: "", description: null, enabled: true, criteria: [{ name: "", weight: 10, instructions: null }] };
+const BLANK: ScorecardInput = {
+  name: "", description: null, enabled: true, target: { teams: [], directions: [] },
+  criteria: [{ name: "", weight: 10, instructions: null, kind: "llm", rule: null }],
+};
 
 export default function ScorecardsPage() {
   const { admin, agent } = useAccess();
@@ -32,7 +35,9 @@ function ScorecardsList() {
 
   const startNew = (tid: string) => {
     const t = templates.data?.find((x) => x.id === tid);
-    const draft = t ? { name: t.name, description: t.description, enabled: true, criteria: t.criteria.map((c) => ({ ...c })) } : structuredClone(BLANK);
+    const draft = t
+      ? { name: t.name, description: t.description, enabled: true, target: t.target ?? { teams: [], directions: [] }, criteria: t.criteria.map((c) => ({ ...c, kind: c.kind ?? "llm", rule: c.rule ?? null })) }
+      : structuredClone(BLANK);
     setEditing({ id: null, draft });
   };
 
@@ -69,7 +74,13 @@ function ScorecardsList() {
 }
 
 function toInput(sc: Scorecard): ScorecardInput {
-  return { name: sc.name, description: sc.description, enabled: sc.enabled, criteria: sc.criteria.map(({ key, name, weight, instructions }) => ({ key, name, weight, instructions })) };
+  return {
+    name: sc.name, description: sc.description, enabled: sc.enabled,
+    target: sc.target ?? { teams: [], directions: [] },
+    criteria: sc.criteria.map(({ key, name, weight, instructions, kind, rule }) => ({
+      key, name, weight, instructions, kind: kind ?? "llm", rule: rule ?? null,
+    })),
+  };
 }
 
 function ScorecardCard({ sc, onEdit, onChange }: { sc: Scorecard; onEdit: () => void; onChange: () => void }) {
@@ -97,7 +108,12 @@ function ScorecardCard({ sc, onEdit, onChange }: { sc: Scorecard; onEdit: () => 
         <tbody>
           {sc.criteria.map((c) => (
             <tr key={c.id}>
-              <td><strong>{c.name}</strong>{c.instructions && <div className="muted small">{c.instructions}</div>}</td>
+              <td>
+                <strong>{c.name}</strong>
+                {c.kind === "rule"
+                  ? <div className="muted small">Code rule: {describeRule(c.rule)}</div>
+                  : c.instructions && <div className="muted small">{c.instructions}</div>}
+              </td>
               <td className="num">{c.weight}</td>
             </tr>
           ))}
@@ -117,6 +133,11 @@ function Editor({ editing, onDone }: { editing: Editing; onDone: () => void }) {
   });
   const total = d.criteria.reduce((a, c) => a + (Number(c.weight) || 0), 0);
   const setC = (i: number, patch: Partial<CriterionDef>) => setD({ ...d, criteria: d.criteria.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  const setTarget = (patch: Partial<ScorecardInput["target"]>) => setD({ ...d, target: { ...d.target, ...patch } });
+  const toggleDirection = (dir: string) => {
+    const has = d.target.directions.includes(dir);
+    setTarget({ directions: has ? d.target.directions.filter((x) => x !== dir) : [...d.target.directions, dir] });
+  };
   const move = (i: number, by: number) => {
     const c = [...d.criteria];
     const [x] = c.splice(i, 1);
@@ -138,6 +159,24 @@ function Editor({ editing, onDone }: { editing: Editing; onDone: () => void }) {
         <label>Description <span className="muted small">(optional)</span><input value={d.description ?? ""} onChange={(e) => setD({ ...d, description: e.target.value || null })} /></label>
       </div>
       <fieldset>
+        <legend>Applies to</legend>
+        <span className="hint">Leave both empty to score every new call. Narrowing this also saves a local-AI pass on calls the scorecard doesn't apply to.</span>
+        <div className="grid2">
+          <label>Teams <span className="muted small">(comma separated)</span>
+            <input value={d.target.teams.join(", ")} placeholder="e.g. Support, Sales"
+              onChange={(e) => setTarget({ teams: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} />
+          </label>
+          <div className="check-row">
+            <span className="small muted">Call direction</span>
+            {["inbound", "outbound"].map((dir) => (
+              <label key={dir} className="check">
+                <input type="checkbox" checked={d.target.directions.includes(dir)} onChange={() => toggleDirection(dir)} /> {dir}
+              </label>
+            ))}
+          </div>
+        </div>
+      </fieldset>
+      <fieldset>
         <legend>Criteria</legend>
         <ol className="crit-edit">
           {d.criteria.map((c, i) => (
@@ -145,23 +184,35 @@ function Editor({ editing, onDone }: { editing: Editing; onDone: () => void }) {
               <div className="crit-row">
                 <input aria-label="Criterion name" placeholder="e.g. Proper greeting" value={c.name} onChange={(e) => setC(i, { name: e.target.value })} required />
                 <label className="inline">Weight <input type="number" min={1} max={100} value={c.weight} onChange={(e) => setC(i, { weight: Number(e.target.value) })} required /></label>
+                <label className="inline">Judged by
+                  <select value={c.kind ?? "llm"} aria-label="How this criterion is judged"
+                    onChange={(e) => {
+                      const kind = e.target.value as "llm" | "rule";
+                      setC(i, { kind, rule: kind === "rule" ? { type: "keyword_present", terms: [], role: "agent" } : null });
+                    }}>
+                    <option value="llm">Local AI</option>
+                    <option value="rule">Code rule</option>
+                  </select>
+                </label>
                 <div className="crit-tools">
                   <button type="button" className="quiet" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">↑</button>
                   <button type="button" className="quiet" disabled={i === d.criteria.length - 1} onClick={() => move(i, 1)} aria-label="Move down">↓</button>
                   <button type="button" className="quiet danger" disabled={d.criteria.length === 1} onClick={() => setD({ ...d, criteria: d.criteria.filter((_, j) => j !== i) })} aria-label="Remove criterion">✕</button>
                 </div>
               </div>
-              <textarea rows={2} placeholder="What should the AI look for? What counts as pass, partial or fail? When is it not applicable?" value={c.instructions ?? ""} onChange={(e) => setC(i, { instructions: e.target.value || null })} />
+              {c.kind === "rule" ? <RuleFields i={i} rule={c.rule} setC={setC} /> : (
+                <textarea rows={2} placeholder="What should the AI look for? What counts as pass, partial or fail? When is it not applicable?" value={c.instructions ?? ""} onChange={(e) => setC(i, { instructions: e.target.value || null })} />
+              )}
             </li>
           ))}
         </ol>
         <div className="row">
-          <button type="button" className="quiet" onClick={() => setD({ ...d, criteria: [...d.criteria, { name: "", weight: 10, instructions: null }] })} disabled={d.criteria.length >= 30}><Plus size={14} /> Add criterion</button>
+          <button type="button" className="quiet" onClick={() => setD({ ...d, criteria: [...d.criteria, { name: "", weight: 10, instructions: null, kind: "llm", rule: null }] })} disabled={d.criteria.length >= 30}><Plus size={14} /> Add criterion</button>
           <span className={`small ${total === 100 ? "muted" : "warn-text"}`}>Total weight {total}{total !== 100 && " (scores are shown as a percentage, so it doesn't have to be 100)"}</span>
         </div>
       </fieldset>
       <label className="check"><input type="checkbox" checked={d.enabled} onChange={(e) => setD({ ...d, enabled: e.target.checked })} /> Score new calls automatically</label>
-      <span className="hint">Each scorecard adds one more pass of the local AI per call (about as long as the analysis).</span>
+      <span className="hint">Each AI-judged criterion is one local-AI pass per applicable call. Code rules (disclosures, forbidden phrases, talk time) are checked instantly and cost nothing.</span>
       <ErrorText error={save.error} />
       <div className="form-actions">
         <button type="button" className="quiet" onClick={onDone}>Cancel</button>
@@ -170,4 +221,57 @@ function Editor({ editing, onDone }: { editing: Editing; onDone: () => void }) {
       </div>
     </form>
   );
+}
+
+type RuleShape = { type?: string; terms?: string[]; role?: string; max_pct?: number; max_s?: number };
+
+function RuleFields({ i, rule, setC }: {
+  i: number; rule: Record<string, unknown> | null | undefined;
+  setC: (i: number, patch: Partial<CriterionDef>) => void;
+}) {
+  const r = (rule ?? {}) as RuleShape;
+  const type = r.type ?? "keyword_present";
+  const setRule = (patch: RuleShape) => setC(i, { rule: { ...r, ...patch } as Record<string, unknown> });
+  const keyword = type === "keyword_present" || type === "keyword_absent";
+  return (
+    <div className="rule-row">
+      <label className="inline">Rule
+        <select value={type} onChange={(e) => setRule({ type: e.target.value })} aria-label="Rule type">
+          <option value="keyword_present">A phrase must be said</option>
+          <option value="keyword_absent">A phrase must not be said</option>
+          <option value="talk_ratio_max">Limit the agent's talk time</option>
+          <option value="monologue_max">Limit the longest turn</option>
+        </select>
+      </label>
+      {keyword ? (
+        <>
+          <label className="inline grow">Phrases <span className="muted small">(comma separated)</span>
+            <input value={(r.terms ?? []).join(", ")} placeholder="e.g. this call is recorded"
+              onChange={(e) => setRule({ terms: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} />
+          </label>
+          <label className="inline">Spoken by
+            <select value={r.role ?? "agent"} onChange={(e) => setRule({ role: e.target.value })}>
+              <option value="agent">Agent</option><option value="customer">Customer</option><option value="any">Anyone</option>
+            </select>
+          </label>
+        </>
+      ) : type === "talk_ratio_max" ? (
+        <label className="inline">Agent talk limit <input type="number" min={20} max={95} value={r.max_pct ?? 65} onChange={(e) => setRule({ max_pct: Number(e.target.value) })} /> %</label>
+      ) : (
+        <label className="inline">Longest turn <input type="number" min={30} max={1800} value={r.max_s ?? 120} onChange={(e) => setRule({ max_s: Number(e.target.value) })} /> seconds</label>
+      )}
+    </div>
+  );
+}
+
+function describeRule(rule: Record<string, unknown> | null | undefined): string {
+  const r = (rule ?? {}) as RuleShape;
+  const terms = (r.terms ?? []).join(", ");
+  switch (r.type) {
+    case "keyword_present": return `${r.role ?? "agent"} says “${terms}”`;
+    case "keyword_absent": return `${r.role ?? "agent"} must not say “${terms}”`;
+    case "talk_ratio_max": return `agent talks at most ${r.max_pct ?? 65}%`;
+    case "monologue_max": return `no turn longer than ${r.max_s ?? 120}s`;
+    default: return "not checked";
+  }
 }

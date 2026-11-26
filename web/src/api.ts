@@ -17,11 +17,55 @@ export interface Job {
   error: string | null;
   cancel_requested: boolean;
   stage_log: { stage: string; started_at?: string; ended_at?: string | null; at?: string; note?: string }[];
-  config: { asr: Record<string, unknown>; diarization: Record<string, unknown>; analysis?: Record<string, unknown> };
+  config: { asr: Record<string, unknown>; diarization: Record<string, unknown>; analysis?: Record<string, unknown> } | null;
   result_meta: Record<string, number | string> | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+}
+
+export type Severity = "low" | "medium" | "high";
+export interface Flag {
+  id: number; type: string; label?: string; severity: Severity; explanation: string; evidence: number[];
+  confidence: "high" | "medium" | "low"; source: "rule" | "llm" | "manual";
+  status: "open" | "confirmed" | "dismissed"; note: string | null;
+  reviewed_by: string | null; reviewed_at: string | null; created_at: string;
+}
+export interface ReviewItem {
+  id: number; filename: string; imported_at: string; agent_ref: string | null; team_ref: string | null;
+  duration_s: number | null; severity: Severity | null; reasons: string[]; flags: Flag[];
+}
+export interface ReviewQueue { window: WindowInfo; total: number; items: ReviewItem[] }
+export interface CoachingTask {
+  id: number; agent_ref: string; call_id: number | null; scorecard_id: number | null;
+  criterion_key: string | null; criterion_name: string | null; note: string | null;
+  status: "open" | "done" | "cancelled"; created_by: string | null; created_at: string; done_at: string | null;
+}
+export interface CalibrationRow { name: string; reviews: number; ai_agreement_pct: number | null }
+export interface Calibration { window: WindowInfo; reviews: number; ai_agreement_pct: number | null; criteria: CalibrationRow[] }
+export interface ReportCell { judged: number; pass_pct: number | null; missed_pct: number | null }
+export interface ReportCriterion { scorecard: string; key: string; name: string; agents: Record<string, ReportCell> }
+export interface Reports {
+  criteria: { window: WindowInfo; agents: string[]; criteria: ReportCriterion[] };
+  intents: { window: WindowInfo; rows: { intent: string; total: number; outcomes: Record<string, number> }[] };
+}
+export interface SearchHit {
+  kind: "line" | "call";
+  call_id: number; idx: number | null; start: number | null; end: number | null;
+  text: string | null; snippet: string | null;
+  filename?: string; agent_ref?: string | null; imported_at?: string | null;
+}
+export interface SearchResult {
+  query: string; total: number; items: SearchHit[];
+  expanded?: string[];  // absent on servers from before query expansion existed
+  indexed?: { calls: number; lines: number };
+}
+export interface Policies {
+  retention: { audio_days: number | null; transcript_days: number | null };
+  flags: {
+    enabled: boolean; cancel_terms: string[]; supervisor_terms: string[]; promise_terms: string[];
+    required_phrases: string[]; max_agent_talk_pct: number; max_monologue_s: number;
+  };
 }
 
 export interface CallSummary {
@@ -48,6 +92,10 @@ export interface CallSummary {
   intent: string | null;
   resolution_status: Resolution | null;
   qa_summary?: { scorecard_id: number; name: string; pct: number | null; auto: boolean }[];
+  flags?: Flag[];
+  flag_count?: number;
+  max_severity?: Severity | null;
+  needs_review?: boolean;
 }
 
 export interface CallStats {
@@ -87,7 +135,8 @@ export interface InsightResult {
   window?: { key: string; label: string; from: string | null; to: string; basis: string };
 }
 export interface InsightRun {
-  id: number; question: string; topic: string | null; params: { window?: string; criterion_key?: string | null; plan_note?: string };
+  id: number; question: string; topic: string | null;
+  params: { window?: string; criterion_key?: string | null; plan_note?: string; agent?: string | null; team?: string | null; direction?: string | null };
   status: "queued" | "running" | "completed" | "failed"; stage: string | null; error: string | null; model: string | null;
   unchecked_names?: string[];
   calls_covered: number | null; headline: string | null; created_at: string; finished_at: string | null; result?: InsightResult | null;
@@ -100,12 +149,19 @@ export interface InsightOptions {
   analysis: { transcribed: number; outdated: number; not_analysed: number };
 }
 
-export interface CriterionDef { id?: number; key?: string | null; name: string; weight: number; instructions: string | null }
+export interface CriterionDef {
+  id?: number; key?: string | null; name: string; weight: number; instructions: string | null;
+  kind?: "llm" | "rule"; rule?: Record<string, unknown> | null;
+}
+export interface ScorecardTarget { teams: string[]; directions: string[] }
 export interface Scorecard {
   id: number; name: string; enabled: boolean; archived: boolean; version: number | null; version_id: number | null;
-  description: string | null; criteria: CriterionDef[]; total_weight: number; evaluations: number; updated_at: string;
+  description: string | null; target: ScorecardTarget; criteria: CriterionDef[]; total_weight: number;
+  evaluations: number; updated_at: string;
 }
-export interface ScorecardInput { name: string; description: string | null; enabled: boolean; criteria: CriterionDef[] }
+export interface ScorecardInput {
+  name: string; description: string | null; enabled: boolean; target: ScorecardTarget; criteria: CriterionDef[];
+}
 export interface ScorecardTemplate extends ScorecardInput { id: string }
 
 export type Answered = "yes" | "no" | "partly" | "unknown";
@@ -148,6 +204,7 @@ export interface TalkStats {
 export interface Speaker {
   id: number;
   label: string;
+  display_name: string | null;
   role: Role;
   role_source: string;
   speech_seconds: number | null;
@@ -163,6 +220,7 @@ export interface Segment {
   speaker_id: number | null;
   speaker_id_original: number | null;
   edited: boolean;
+  words?: [number, number, number | null, string][];
 }
 
 export interface CallDetail extends CallSummary {
@@ -173,6 +231,8 @@ export interface CallDetail extends CallSummary {
   analysis: Analysis | null;
   talk_stats: TalkStats | null;
   qa: QaEntry[];
+  flags: Flag[];
+  legal_hold: boolean;
 }
 
 export interface AnalysisSettings {
@@ -183,7 +243,7 @@ export interface AnalysisStatus { enabled: boolean; base_url: string; model: str
 
 export interface ProcessingSettings {
   asr: { backend: "mlx" | "faster"; model: string; language: string; initial_prompt: string | null; device: string; compute_type: string };
-  diarization: { enabled: boolean; pipeline: string; num_speakers: number | null; min_speakers: number | null; max_speakers: number | null; device: string };
+  diarization: { enabled: boolean; pipeline: string; num_speakers: number | null; min_speakers: number | null; max_speakers: number | null; device: string; channel_roles: boolean };
   analysis: AnalysisSettings;
 }
 
@@ -250,8 +310,14 @@ export interface AgentDetail {
   scorecards: AgentScorecard[];
   recent: { id: number; filename: string; imported_at: string; duration_s: number | null; intent: string | null;
     resolution_status: Resolution | null; scores: { scorecard_id: number; name: string; pct: number | null }[] }[];
+  coaching: CoachingTask[];
 }
-export interface People { agent_ref?: string | null; team_ref?: string | null }
+export interface People {
+  agent_ref?: string | null;
+  team_ref?: string | null;
+  direction?: "inbound" | "outbound" | null;
+  legal_hold?: boolean | null;
+}
 
 export type UserRole = "admin" | "manager" | "agent";
 export interface AppUser {
@@ -306,8 +372,9 @@ export const api = {
     const qs = new URLSearchParams(Object.entries(p).filter(([, v]) => v != null && v !== "").map(([k, v]) => [k, String(v)]));
     return request<AuditEntry[]>(`/api/audit?${qs}`);
   },
-  calls: (params: { status?: string; q?: string }) => {
-    const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v) as [string, string][]);
+  calls: (params: Record<string, string | number | boolean | null | undefined>) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== "") qs.set(k, String(v)); });
     return request<{ total: number; items: CallSummary[] }>(`/api/calls?${qs}`);
   },
   callStats: () => request<CallStats>("/api/calls/stats"),
@@ -317,7 +384,7 @@ export const api = {
   agentDetail: (name: string, window: string) =>
     request<AgentDetail>(`/api/agents/detail?name=${encodeURIComponent(name)}&window=${encodeURIComponent(window)}`),
   agentNames: () => request<{ agents: string[]; teams: string[] }>("/api/agents/names"),
-  call: (id: number) => request<CallDetail>(`/api/calls/${id}`),
+  call: (id: number, words = false) => request<CallDetail>(`/api/calls/${id}${words ? "?words=true" : ""}`),
   upload: (files: File[]) => {
     const fd = new FormData();
     files.forEach((f) => fd.append("files", f));
@@ -343,7 +410,7 @@ export const api = {
   insightOptions: () => request<InsightOptions>("/api/insights/options"),
   insights: () => request<InsightRun[]>("/api/insights"),
   insight: (id: number) => request<InsightRun>(`/api/insights/${id}`),
-  ask: (body: { question: string; window: string; topic?: string | null; criterion_key?: string | null }) =>
+  ask: (body: { question: string; window: string; topic?: string | null; criterion_key?: string | null; agent?: string | null; team?: string | null; direction?: string | null }) =>
     request<InsightRun>("/api/insights", json("POST", body)),
   deleteInsight: (id: number) => request<void>(`/api/insights/${id}`, { method: "DELETE" }),
   refreshAnalyses: () => request<{ queued: number; skipped: number }>("/api/analysis/refresh", { method: "POST" }),
@@ -362,4 +429,38 @@ export const api = {
   deleteSource: (id: number) => request<void>(`/api/sources/${id}`, { method: "DELETE" }),
   scanSource: (id: number) =>
     request<{ scan: Record<string, number>; source: Source }>(`/api/sources/${id}/scan`, { method: "POST" }),
+
+  // Review, flags and coaching
+  review: (window: string) => request<ReviewQueue>(`/api/review?window=${encodeURIComponent(window)}`),
+  reviewFlag: (id: number, body: { status: "open" | "confirmed" | "dismissed"; note?: string | null }) =>
+    request<Flag>(`/api/flags/${id}`, json("PATCH", body)),
+  refreshFlags: (callId: number) => request<{ flags: Flag[] }>(`/api/calls/${callId}/flags/refresh`, { method: "POST" }),
+  coaching: (params: { agent?: string | null; status?: string | null } = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v) qs.set(k, v); });
+    return request<CoachingTask[]>(`/api/coaching?${qs}`);
+  },
+  createCoaching: (body: { agent_ref: string; call_id?: number | null; scorecard_id?: number | null; criterion_key?: string | null; criterion_name?: string | null; note?: string | null }) =>
+    request<CoachingTask>("/api/coaching", json("POST", body)),
+  updateCoaching: (id: number, status: "open" | "done" | "cancelled") =>
+    request<CoachingTask>(`/api/coaching/${id}`, json("PATCH", { status })),
+  reviewCriterion: (itemId: number, body: { status: QaStatus; note?: string | null }) =>
+    request<{ id: number }>(`/api/criterion-evaluations/${itemId}/review`, json("POST", body)),
+  calibration: (window: string) => request<Calibration>(`/api/calibration?window=${encodeURIComponent(window)}`),
+  reports: (window: string) => request<Reports>(`/api/reports/overview?window=${encodeURIComponent(window)}`),
+  search: (q: string, expand = false) =>
+    request<SearchResult>(`/api/search?q=${encodeURIComponent(q)}${expand ? "&expand=true" : ""}`),
+
+  // Policies, exports and downloads
+  policies: () => request<Policies>("/api/policies"),
+  savePolicies: (p: Policies) => request<Policies>("/api/policies", json("PUT", p)),
+  setSpeakerName: (speakerId: number, display_name: string | null) =>
+    request<Speaker>(`/api/speakers/${speakerId}`, json("PATCH", { display_name })),
+  transcriptUrl: (id: number, fmt: "txt" | "srt" | "vtt" | "json", redactPii = true) =>
+    `/api/calls/${id}/transcript.${fmt}?redact_pii=${redactPii}`,
+  downloadAudioUrl: (id: number) => `/api/calls/${id}/audio/download`,
+  exportCallsUrl: "/api/export/calls.csv",
+  exportEvaluationsUrl: "/api/export/evaluations.csv",
+  exportAuditUrl: "/api/export/audit.csv",
+  backupUrl: "/api/system/backup",
 };

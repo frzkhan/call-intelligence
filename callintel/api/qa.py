@@ -30,7 +30,8 @@ DB = Annotated[Session, Depends(get_db)]
 
 
 def _criterion_dict(c: m.ScorecardCriterion) -> dict[str, Any]:
-    return {"id": c.id, "key": c.key, "name": c.name, "weight": c.weight, "instructions": c.instructions}
+    return {"id": c.id, "key": c.key, "name": c.name, "weight": c.weight, "instructions": c.instructions,
+            "kind": c.kind, "rule": c.rule}
 
 
 def scorecard_dict(db: Session, sc: Scorecard) -> dict[str, Any]:
@@ -40,6 +41,7 @@ def scorecard_dict(db: Session, sc: Scorecard) -> dict[str, Any]:
     return {"id": sc.id, "name": sc.name, "enabled": sc.enabled, "archived": sc.archived,
             "version": v.version if v else None, "version_id": v.id if v else None,
             "description": v.description if v else None,
+            "target": sc.target or {},
             "criteria": [_criterion_dict(c) for c in v.criteria] if v else [],
             "total_weight": sum(c.weight for c in v.criteria) if v else 0,
             "evaluations": evaluated, "updated_at": iso(sc.updated_at)}
@@ -204,7 +206,8 @@ def latest_evaluations(db: Session, transcript_job_ids: list[int]) -> dict[int, 
     return out
 
 
-def qa_for_call(db: Session, call: Call, segments: list[TranscriptSegment], basis: str | None) -> list[dict]:
+def qa_for_call(db: Session, call: Call, segments: list[TranscriptSegment], basis: str | None,
+                include_config: bool = True) -> list[dict]:
     """Per scorecard: the latest evaluation of the shown transcript and the latest evaluation job."""
     jid = call.current_job_id
     evals = latest_evaluations(db, [jid]).get(jid, {}) if jid else {}
@@ -219,6 +222,7 @@ def qa_for_call(db: Session, call: Call, segments: list[TranscriptSegment], basi
         sc = db.get(Scorecard, sid)
         ev = evals.get(sid)
         out.append({"scorecard_id": sid, "scorecard_name": sc.name if sc else "?",
-                    "archived": bool(sc and sc.archived), "job": job_dict(latest_job.get(sid)),
+                    "archived": bool(sc and sc.archived),
+                    "job": job_dict(latest_job.get(sid), include_config=include_config),
                     "evaluation": evaluation_dict(db, ev, segments, basis) if ev else None})
     return out

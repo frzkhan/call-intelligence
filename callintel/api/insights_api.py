@@ -40,6 +40,9 @@ class AskIn(BaseModel):
     window: Literal["this_month", "last_30", "last_90", "all"] = "last_90"
     topic: str | None = None
     criterion_key: str | None = None
+    agent: str | None = None
+    team: str | None = None
+    direction: Literal["inbound", "outbound"] | None = None
 
 
 def _unchecked_names(r: InsightRun) -> list[str]:
@@ -64,7 +67,8 @@ def ask(body: AskIn, db: DB, request: Request):
     if body.topic and body.topic not in insights.TOPICS:
         raise HTTPException(422, "Unknown topic")
     run = InsightRun(question=body.question.strip(), topic=body.topic, status="queued",
-                     params={"window": body.window, "criterion_key": body.criterion_key})
+                     params={"window": body.window, "criterion_key": body.criterion_key,
+                             "agent": body.agent, "team": body.team, "direction": body.direction})
     db.add(run)
     db.commit()
     runner = getattr(request.app.state, "insights", None)

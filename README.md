@@ -5,16 +5,32 @@ and review them with click-to-seek playback. Everything runs and is stored on th
 processing never contacts the internet. Product brief: `local_first_call_intelligence_mvp.md`.
 
 **Status:** import (upload and watched folder), queue, transcription, diarization, alignment,
-transcript review with click-to-seek, speaker roles, and conversation analysis by a local LLM
+transcript review with click-to-seek, speaker roles and names, and conversation analysis by a local LLM
 (summary, customer intent, reason for calling, questions, objections, unresolved issues, outcome)
 with clickable evidence, plus talk-time distribution, and QA scorecards (your own weighted
 criteria, scored per call by the local LLM with evidence, confidence, "not applicable", and
 manager overrides), and agent/team reports (score per scorecard against the team, weekly trend, criteria
 most often missed, calls). Agents and teams are set at import, by a watched folder (agent per subfolder,
 team per folder), or by hand on a call or several calls at once.
+
+Around that: **risk flags** from deterministic rules (cancellation, supervisor request, promise/discount
+language, missing required disclosure, talk-time and monologue limits) with a **review queue** of flagged
+calls and unidentified voices; **scorecard targeting** by team and call direction; **code-rule criteria**
+(phrases present/absent, talk ratio, turn length) that are scored without the LLM; **coaching tasks**
+created from a failed criterion; **calibration** (an independent reviewer judgment per criterion and
+agreement with the AI); **full-text transcript search** (Urdu/Arabic spelling variants folded; multi-word
+queries fall back to either word; file and agent names matched too; an optional "try Urdu meanings" step
+asks the local model for Urdu terms when an English query finds nothing); **reports**
+(criterion × agent pass rates, outcomes by reason for calling); **exports** (CSV for calls, evaluations
+and activity; TXT/SRT/VTT/JSON transcripts with personal data masked; original recordings); **retention**
+policies with legal hold; a local **backup** download; and **stereo channel attribution** for two-channel
+call recordings. Word-level timings are stored and can be shown as low-confidence highlighting in the
+transcript.
+
 Sign-in with three roles (admin, manager, agent) and an activity log of sign-ins, call and recording
-access, and every administrative change.
-Not yet built: risk flags, scorecard targeting by team/call type, CSV export.
+access, exports, and every administrative change. Not yet built: PBX/recording-API connectors (the
+extension point exists), and anything the brief puts out of scope (live monitoring, telephony, CRM
+write-back, voice biometrics).
 
 ## Run it
 
@@ -108,6 +124,17 @@ The Settings page shows whether each model is installed.
   Changing someone's role or password signs them out everywhere.
 - `callintel/metrics.py`: talk time, silence, overlap and turns, computed in code (never by the LLM)
   from the current speaker assignments, so manual fixes count.
+- `callintel/rules.py`: deterministic flags and rule criteria over the stored transcript. Runs with the
+  LLM switched off; its terms and limits are edited in Settings → Policies.
+- `callintel/redact.py`: masks emails, phone/card/ID numbers in text exports (a safety net, not a
+  guarantee — check an export before sending it outside the company).
+- `callintel/api/export_api.py`, `search_api.py`, `review_api.py`, `reports_api.py`: CSV/transcript/audio
+  exports, FTS5 transcript search, flags + review queue + coaching + calibration, and the report
+  breakdowns. Exports use the same call scoping as the rest of the API and are written to the activity log.
+- `web/src/pages/Review.tsx`, `Search.tsx`, `Reports.tsx`: the manager surfaces added alongside the
+  existing pages.
+- `callintel/maintenance.py`: hourly retention purge (audio first, then transcripts), never touching a
+  call on legal hold; every purge is audited.
 - `callintel/jobs.py`: explicit job states. Restart-safe: interrupted jobs are requeued on start.
   Retry uses the current settings. Reprocess makes a new job and keeps the earlier output.
 - AI output is stored per job. Manual fixes (segment speaker, roles) never overwrite the original AI values.
@@ -122,7 +149,9 @@ The Settings page shows whether each model is installed.
 | `CALLINTEL_HOST` / `CALLINTEL_PORT` | `127.0.0.1` / `8600`. Set `0.0.0.0` to let other office PCs sign in. The app serves plain http, so on a shared network put it behind HTTPS (a reverse proxy) before relying on passwords. |
 | `CALLINTEL_ALLOW_MODEL_DOWNLOADS` | unset (processing fully offline) |
 
-Language, model and speaker-count settings are set in the dashboard (Settings).
+Language, model and speaker-count settings are set in the dashboard (Settings). Settings → Policies
+holds retention days, the phrases the risk checks look for, required disclosures, and the talk-time and
+monologue limits. Both policy types can be left at their defaults (keep everything, checks on).
 
 ## Tests
 
@@ -130,4 +159,7 @@ Language, model and speaker-count settings are set in the dashboard (Settings).
 .venv/bin/python -m pytest
 ```
 
-`asr-eval/` is the separate accuracy test bench (WER/CER/DER) used to choose models.
+`asr-eval/` is the separate accuracy test bench (WER/CER/DER) used to choose models. The API tests
+(`tests/test_governance.py`) cover flags, the review queue, CSV/transcript exports and redaction,
+transcript search, retention with legal hold, scorecard targeting, rule criteria, coaching and
+calibration.

@@ -19,11 +19,10 @@ from callintel.pipeline.analyze import (
     format_transcript,
 )
 
-PROMPT_VERSION = "3"  # v4 (an "applies" field before status) tested worse with qwen3-vl 8B
+PROMPT_VERSION = "3"
 STATUSES = ("pass", "partial", "fail", "not_applicable", "uncertain")
 JUDGED = ("pass", "partial", "fail")
 CONFIDENCE = ("high", "medium", "low")
-APPLIES = ("yes", "no", "cannot_tell")
 
 
 @dataclass
@@ -123,19 +122,13 @@ def validate(obj: Any, criteria: list[Criterion], n_lines: int) -> list[dict[str
         evidence = _evidence(it.get("evidence_lines"), n_lines)
         explanation = _text(it.get("explanation")) or None
         confidence = it.get("confidence") if it.get("confidence") in CONFIDENCE else "low"
-        applies = it.get("applies")  # optional; honoured if a model/schema provides it
-        if applies == "no" and status != "not_applicable":
-            # The model itself said the situation never came up: that is not a pass or a failure.
-            status = "not_applicable"
-        elif applies == "cannot_tell" and status in JUDGED:
-            status, confidence = "uncertain", "low"
         if status in JUDGED and not evidence:
             # Never award or deduct points without transcript evidence.
             explanation = f"Marked uncertain: the model said “{status}” but cited no transcript line. " + (
                 explanation or "")
             status, confidence = "uncertain", "low"
         out.append({"key": c.key, "status": status, "confidence": confidence, "evidence": evidence,
-                    "explanation": explanation, "applies": applies if applies in APPLIES else None})
+                    "explanation": explanation})
     return out
 
 

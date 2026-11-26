@@ -13,14 +13,15 @@ def iso(dt: datetime | None) -> str | None:
     return dt.isoformat(timespec="seconds") + "Z" if dt else None
 
 
-def job_dict(j: ProcessingJob | None) -> dict[str, Any] | None:
+def job_dict(j: ProcessingJob | None, include_config: bool = True) -> dict[str, Any] | None:
     if j is None:
         return None
     return {
         "id": j.id, "call_id": j.call_id, "kind": j.kind, "source_job_id": j.source_job_id, "reason": j.reason,
         "status": j.status, "progress": j.progress,
         "attempts": j.attempts, "error": j.error, "cancel_requested": j.cancel_requested,
-        "stage_log": j.stage_log or [], "config": j.config, "result_meta": j.result_meta,
+        "stage_log": j.stage_log or [], "config": j.config if include_config else None,
+        "result_meta": j.result_meta,
         "created_at": iso(j.created_at), "started_at": iso(j.started_at), "finished_at": iso(j.finished_at),
         "updated_at": iso(j.updated_at),
     }
@@ -61,14 +62,25 @@ def analysis_dict(a: CallAnalysis, current_basis: str | None) -> dict[str, Any]:
 
 
 def speaker_dict(s: Speaker) -> dict[str, Any]:
-    return {"id": s.id, "label": s.label, "role": s.role, "role_source": s.role_source,
-            "speech_seconds": s.speech_seconds}
+    return {"id": s.id, "label": s.label, "display_name": s.display_name, "role": s.role,
+            "role_source": s.role_source, "speech_seconds": s.speech_seconds}
 
 
-def segment_dict(s: TranscriptSegment) -> dict[str, Any]:
-    return {"id": s.id, "idx": s.idx, "start": s.start, "end": s.end, "text": s.text,
-            "confidence": s.confidence, "speaker_id": s.speaker_id, "speaker_id_original": s.speaker_id_original,
-            "edited": s.speaker_id != s.speaker_id_original}
+def segment_dict(s: TranscriptSegment, words: list | None = None) -> dict[str, Any]:
+    out = {"id": s.id, "idx": s.idx, "start": s.start, "end": s.end, "text": s.text,
+           "confidence": s.confidence, "speaker_id": s.speaker_id,
+           "speaker_id_original": s.speaker_id_original, "edited": s.speaker_id != s.speaker_id_original}
+    if words is not None:
+        # Compact [start, end, probability, text] tuples, for word-level confidence highlighting.
+        out["words"] = [[w.start, w.end, w.probability, w.text] for w in words]
+    return out
+
+
+def flag_dict(f: Any) -> dict[str, Any]:
+    return {"id": f.id, "type": f.type, "severity": f.severity, "explanation": f.explanation,
+            "evidence": f.evidence or [], "confidence": f.confidence, "source": f.source,
+            "status": f.review_status, "note": f.review_note, "reviewed_by": f.reviewed_by,
+            "reviewed_at": iso(f.reviewed_at), "created_at": iso(f.created_at)}
 
 
 def source_dict(s: AudioSource, counts: dict[str, int] | None = None) -> dict[str, Any]:
