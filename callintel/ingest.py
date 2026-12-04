@@ -32,7 +32,7 @@ class IngestResult:
         return f"Already imported as call #{self.call.id} ({self.call.original_filename})."
 
 
-ALLOWED_META = ("external_call_id", "agent_ref", "team_ref", "direction")
+ALLOWED_META = ("external_call_id", "agent_ref", "team_ref", "direction", "customer_ref")
 
 
 def sha256_file(path: Path) -> str:
@@ -86,6 +86,9 @@ def ingest_file(db: Session, src: Path, original_filename: str, *, import_method
         if existing is None:
             raise
         return IngestResult(existing, created=False)
+    if call.customer_ref:
+        from callintel import cases
+        cases.attach(db, call)
 
     dest_dir = config.audio_dir(call.id)
     dest_dir.mkdir(parents=True, exist_ok=True)

@@ -24,19 +24,18 @@ from callintel.auth import AnyUser
 from callintel.db import get_db
 from callintel.insight_runner import make_llm
 from callintel.models import Call, TranscriptSegment
+from callintel.redact import masked_for, redact
+from callintel.settings import get_policies
+from callintel.textnorm import FOLD as _FOLD  # noqa: F401  (re-exported for callers)
+from callintel.textnorm import normalize
 
 router = APIRouter(prefix="/api")
 DB = Annotated[Session, Depends(get_db)]
 
 _WORD = re.compile(r"[^\w\u0600-\u06FF]+")
-_DIACRITICS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]")
-# Arabic forms that Urdu keyboards/keyboards in the region produce for the same letter.
-_FOLD = str.maketrans({"ي": "ی", "ى": "ی", "ئ": "ی", "ك": "ک", "ہ": "ه", "ۃ": "ه", "ؤ": "و"})
 SCAN_LIMIT = 50_000  # segments; local installs, so a bounded full scan is acceptable
 
 
-def normalize(value: str) -> str:
-    return _DIACRITICS.sub("", value.translate(_FOLD)).casefold().strip()
 
 
 def _fts_query(q: str, op: str) -> str:
@@ -186,5 +185,9 @@ def search(q: str, db: DB, user: AnyUser, limit: int = 50, expand: bool = False)
         expanded = _expand_terms(db, q)
         if expanded:
             items = _search_terms(db, expanded, ids, limit) + calls
+    if masked_for(user.role, get_policies(db).privacy.mask_for):
+        for it in items:
+            it["text"] = redact(it["text"]) if it.get("text") else it.get("text")
+            it["snippet"] = redact(it["snippet"]) if it.get("snippet") else it.get("snippet")
     return {"query": q, "total": len(items), "items": items, "expanded": expanded,
             "indexed": _indexed(db, ids)}

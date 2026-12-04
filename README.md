@@ -34,6 +34,17 @@ policies with legal hold; a local **backup** download; and **stereo channel attr
 call recordings. Word-level timings are stored and can be shown as low-confidence highlighting in the
 transcript.
 
+For quality teams there is a full feedback loop: agents **dispute** a criterion score with a reason and
+**acknowledge** each scorecard; managers uphold (the score is corrected with a visible override) or reject
+(with a reason the agent sees) from the call or the review queue. **Coaching sessions** bundle an agent's
+open coaching tasks with the calls to listen to; holding the session closes the tasks and the agent signs
+off. **Moments** are manager-defined phrases (English, Urdu or Roman Urdu, spelling variants folded)
+spotted on every call by code, with counts, share of calls, an 8-week trend, a preview before saving, and
+a calls filter. **Repeat contacts** group a customer's calls into a case by account or phone number
+(within a set number of days), with a repeat-contact rate and a timeline per customer. A **privacy**
+policy masks personal details in transcripts, summaries, scores and search for agents or for everyone;
+managers can reveal a call, and each reveal is logged. The recording itself is not altered.
+
 Sign-in with three roles (admin, manager, agent) and an activity log of sign-ins, call and recording
 access, exports, and every administrative change. Not yet built: PBX/recording-API connectors (the
 extension point exists), and anything the brief puts out of scope (live monitoring, telephony, CRM
@@ -74,6 +85,18 @@ The server enforces these on every request; the dashboard hides what a role can'
 for someone else's call get "not found", and the attempt is logged.
 
 For UI development, run `pnpm -C web dev` (http://localhost:5173). Vite proxies `/api` to `:8600`.
+
+To try the product without real recordings, build a demo database in a separate folder (the script
+refuses the real data folder and any folder that already has data):
+
+```bash
+CALLINTEL_DATA_DIR=demo-data .venv/bin/python scripts/demo_seed.py
+CALLINTEL_DATA_DIR=demo-data .venv/bin/python -m callintel serve
+```
+
+It creates 84 synthetic calls (English, Urdu, Roman Urdu) across three teams, with analyses, scores,
+flags, moments, repeat customers, disputes and coaching sessions. The sign-in names and password are
+printed at the end and written in the script.
 
 ### Models (one-time, admin)
 
@@ -144,7 +167,16 @@ The Settings page shows whether each model is installed.
 - `callintel/api/export_api.py`, `search_api.py`, `review_api.py`, `reports_api.py`: CSV/transcript/audio
   exports, FTS5 transcript search, flags + review queue + notes + coaching + calibration, and the report
   breakdowns. Exports use the same call scoping as the rest of the API and are written to the activity log.
-- `web/src/pages/Overview.tsx`, `Review.tsx`, `Search.tsx`, `Reports.tsx`: the manager surfaces.
+- `callintel/api/quality_api.py`: disputes and acknowledgements, moments, coaching sessions, cases and
+  the sidebar counts. Every change is written to the activity log.
+- `callintel/moments.py`: phrase matching for moments, recomputed with the flags whenever a transcript or
+  its speakers change, and backfilled over every call when a moment is created or edited.
+- `callintel/cases.py`: groups calls into a customer's case by `customer_ref` and the repeat window.
+  Customers are never inferred from what was said.
+- Privacy masking (`redact.redact_deep`, `redact.masked_for`) is applied when a call, search result or
+  moment preview is served, according to Settings → Policies → Privacy; nothing stored is rewritten.
+- `web/src/pages/Overview.tsx`, `Review.tsx`, `Search.tsx`, `Reports.tsx`, `Coaching.tsx`, `Moments.tsx`,
+  `Cases.tsx`: the manager surfaces. The visual rules are in `docs/design-system.md`.
 - `callintel/maintenance.py`: hourly retention purge (audio first, then transcripts), never touching a
   call on legal hold; every purge is audited.
 - `callintel/jobs.py`: explicit job states. Restart-safe: interrupted jobs are requeued on start.
@@ -174,4 +206,5 @@ monologue limits. Both policy types can be left at their defaults (keep everythi
 `asr-eval/` is the separate accuracy test bench (WER/CER/DER) used to choose models. The API tests
 (`tests/test_governance.py`) cover flags, the review queue, CSV/transcript exports and redaction,
 transcript search, retention with legal hold, scorecard targeting, rule criteria, coaching and
-calibration.
+calibration. `tests/test_enterprise.py` covers disputes and acknowledgements, moments, coaching sessions,
+cases and privacy masking.

@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Search as SearchIcon, Sparkles } from "lucide-react";
 import { api } from "../api";
 import { ErrorText, PageHeader } from "../components";
-import { clock, dateTime } from "../format";
+import { clock, dateTime, scriptLang } from "../format";
 
 export default function SearchPage() {
   const [params, setParams] = useSearchParams();
@@ -82,7 +82,7 @@ export default function SearchPage() {
                         {hit.imported_at ? ` · ${dateTime(hit.imported_at)}` : ""}
                       </span>
                     </div>
-                    {hit.kind === "line" && <p dir="auto" lang="ur">{hit.snippet || hit.text}</p>}
+                    {hit.kind === "line" && <p dir="auto" lang={scriptLang(hit.snippet || hit.text)}>{hit.snippet || hit.text}</p>}
                   </Link>
                 </li>
               );

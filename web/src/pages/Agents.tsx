@@ -87,13 +87,19 @@ export default function AgentsPage() {
             <>
               {d.teams.length > 0 && card && (
                 <div className="team-strip">
-                  {d.teams.map((t) => (
-                    <div key={t.team} className="stat">
-                      <span className="stat-label">Team {t.team}</span>
-                      <span className={`stat-value ${scoreTone(t.scores[sid]?.avg_pct)}`}>{pct(t.scores[sid]?.avg_pct)}</span>
-                      <span className="stat-hint">{t.agents} {t.agents === 1 ? "agent" : "agents"} · {t.calls} calls · {card.name}</span>
-                    </div>
-                  ))}
+                  {d.teams.map((t) => {
+                    // A team not scored on the chosen scorecard shows the one it is scored on most.
+                    const own = t.scores[sid]?.avg_pct != null ? card
+                      : [...d.scorecards].filter((s) => t.scores[s.id]?.avg_pct != null).sort((a, b) => t.scores[b.id].calls - t.scores[a.id].calls)[0] ?? card;
+                    const v = t.scores[own.id]?.avg_pct;
+                    return (
+                      <div key={t.team} className="stat">
+                        <span className="stat-label">Team {t.team}</span>
+                        <span className={`stat-value ${scoreTone(v)}`}>{pct(v)}</span>
+                        <span className="stat-hint">{t.agents} {t.agents === 1 ? "agent" : "agents"} · {t.calls} calls · {own.name}</span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
               <section className="card table-card">
@@ -130,7 +136,7 @@ export default function AgentsPage() {
                               <ScoreBar value={mine?.avg_pct} reference={a.team_scores[sid]?.avg_pct} refLabel={a.team ? `Team ${a.team}` : "All agents"} />
                               {mine && <div className="muted small">{mine.calls} scored{mine.calls < d.few_calls && <span className="early" title="Too few calls for a reliable average">early read</span>}</div>}
                             </td>
-                            <td>{a.weakest ? <>{a.weakest.name}<div className="muted small">missed in {pct(a.weakest.missed_pct)} of {a.weakest.judged} calls</div></> : <span className="muted small">Nothing missed</span>}</td>
+                            <td>{a.weakest ? <>{a.weakest.name}<div className="muted small">missed in {pct(a.weakest.missed_pct)} of {a.weakest.judged} calls</div></> : <span className="muted small">{mine?.calls ? "Nothing missed" : `Not scored on ${card?.name ?? "this scorecard"}`}</span>}</td>
                             <td className="hide-sm muted small">{dateTime(a.last_call_at)}</td>
                           </tr>
                         );

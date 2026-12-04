@@ -298,6 +298,8 @@ def _rule_lines(segments: list[TranscriptSegment],
 def _refresh_flags(db, job: ProcessingJob, call, speakers, segments: list[TranscriptSegment],
                    resolution_status: str | None = None, analysis: dict | None = None) -> None:
     """Recompute deterministic flags. Reviewed flags are kept; open rule flags are replaced."""
+    from callintel import moments
+    moments.refresh_call(db, call)
     pol = get_policies(db).flags
     db.execute(delete(CallFlag).where(CallFlag.call_id == call.id, CallFlag.source == "rule",
                                       CallFlag.review_status == "open"))

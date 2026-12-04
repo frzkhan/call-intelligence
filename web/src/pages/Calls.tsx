@@ -6,7 +6,7 @@ import { api, type CallSummary, type People, type UploadResult } from "../api";
 import { ErrorText, PageHeader, Stat, StatusBadge } from "../components";
 import { PeopleForm } from "../people";
 import { useAccess } from "../auth";
-import { clock, dateTime, isActive, RESOLUTION_LABEL, resolutionTone, scoreTone, STAGE_LABEL } from "../format";
+import { clock, dateTime, isActive, RESOLUTION_LABEL, resolutionTone, scoreTone, STAGE_LABEL, scriptLang } from "../format";
 
 const ACCEPT = ".wav,.mp3,.m4a,.flac";
 const ROLES_TEXT = { none: "Assign roles", partial: "Assign roles", suggested: "Confirm roles", confirmed: "Roles set" };
@@ -33,9 +33,10 @@ export default function CallsPage() {
   const stats = useQuery({ queryKey: ["calls", "stats"], queryFn: api.callStats });
   const names = useQuery({ queryKey: ["agent-names"], queryFn: api.agentNames, enabled: manage });
   const review = useQuery({ queryKey: ["review", "last_90"], queryFn: () => api.review("last_90"), enabled: manage });
+  const momentList = useQuery({ queryKey: ["moments", "all"], queryFn: () => api.moments("all") });
 
   const upload = useMutation({
-    mutationFn: api.upload,
+    mutationFn: (files: File[]) => api.upload(files),
     onSuccess: (r) => {
       setResults(r.results);
       qc.invalidateQueries({ queryKey: ["calls"] });
@@ -196,6 +197,14 @@ export default function CallsPage() {
                 <option value="">Any</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
               </select>
             </label>
+            {(momentList.data?.moments.length ?? 0) > 0 && (
+              <label className="inline small">Moment
+                <select value={get("moment")} onChange={(e) => set("moment", e.target.value)}>
+                  <option value="">Any</option>
+                  {momentList.data!.moments.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                </select>
+              </label>
+            )}
             <label className="inline small">From<input type="date" value={get("date_from")} onChange={(e) => set("date_from", e.target.value)} /></label>
             <label className="inline small">To<input type="date" value={get("date_to")} onChange={(e) => set("date_to", e.target.value)} /></label>
             <label className="inline small">Sort
@@ -225,7 +234,6 @@ export default function CallsPage() {
                 {manage && <th className="check-col"><input type="checkbox" checked={allChecked} onChange={toggleAll} aria-label="Select all calls shown" /></th>}
                 <th>Call</th>
                 {!agent && <th>Agent</th>}
-                <th>Status</th>
                 <th>Reason for call</th>
                 <th>Flags</th>
                 <th className="num">Score</th>
@@ -247,16 +255,13 @@ export default function CallsPage() {
                         <span className="file-icon" aria-hidden><FileAudio size={16} /></span>
                         <div>
                           <div className="file">{c.original_filename}</div>
-                          <div className="sub muted">
-                            #{c.id} · {clock(c.duration_s)} · {dateTime(c.imported_at)}
-                            {c.external_call_id && ` · ${c.external_call_id}`}
-                            {c.import_method === "source" && " · from folder"}
-                            {c.direction && ` · ${c.direction}`}
+                          <div className="sub muted" title={[`Call #${c.id}`, c.external_call_id, c.import_method === "source" ? "imported from a folder" : null].filter(Boolean).join(" · ")}>
+                            {dateTime(c.imported_at)} · {clock(c.duration_s)}
+                            {c.direction && ` · ${c.direction === "inbound" ? "Inbound" : "Outbound"}`}
                           </div>
-                          {c.speaker_count > 0 && (
-                            <div className={`sub ${c.roles_state === "confirmed" ? "muted" : "needs"}`}>
-                              {c.speaker_count} speakers · {ROLES_TEXT[c.roles_state]}
-                            </div>
+                          {c.status !== "completed" && <div className="sub"><StatusBadge status={c.status} progress={job?.progress} /></div>}
+                          {c.speaker_count > 0 && c.roles_state !== "confirmed" && (
+                            <div className="sub needs">{ROLES_TEXT[c.roles_state]}</div>
                           )}
                           {c.status === "failed" && job?.error && <div className="sub error-text">{job.error.split(" Details:")[0]}</div>}
                         </div>
@@ -267,13 +272,10 @@ export default function CallsPage() {
                         {c.agent_ref ? <><div>{c.agent_ref}</div>{c.team_ref && <div className="sub muted small">{c.team_ref}</div>}</> : <span className="muted small">No agent</span>}
                       </td>
                     )}
-                    <td className="nowrap-cell"><StatusBadge status={c.status} progress={job?.progress} /></td>
                     <td className="intent-cell"><IntentCell call={c} /></td>
                     <td className="nowrap-cell">
                       {c.max_severity ? (
-                        <span className={`badge ${SEVERITY_TONE[c.max_severity]}`} title={c.flags?.map((f) => f.label ?? f.type).join(" · ")}>
-                          <ShieldAlert size={12} /> {c.max_severity}{c.flag_count && c.flag_count > 1 ? ` +${c.flag_count - 1}` : ""}
-                        </span>
+                        <FlagCell flags={c.flags ?? []} severity={c.max_severity} />
                       ) : <span className="muted small">–</span>}
                     </td>
                     <td className="num"><ScoreCell call={c} /></td>
@@ -307,6 +309,21 @@ export default function CallsPage() {
   );
 }
 
+const SEV_ORDER: Record<string, number> = { high: 0, medium: 1, low: 2 };
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** The most serious flag by name, with the rest counted; hover lists them all. */
+function FlagCell({ flags, severity }: { flags: { type: string; label?: string; severity: string }[]; severity: string }) {
+  const sorted = [...flags].sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
+  const top = sorted[0];
+  return (
+    <span className="flag-cell" title={sorted.map((f) => f.label ?? f.type).join(" · ")}>
+      <span className={`badge ${SEVERITY_TONE[severity as keyof typeof SEVERITY_TONE] ?? "muted"}`}><ShieldAlert size={12} /> {top?.label ?? top?.type ?? severity}</span>
+      {sorted.length > 1 && <span className="muted small ml-6">+{sorted.length - 1}</span>}
+    </span>
+  );
+}
+
 function q_filtered(filters: Record<string, string>): boolean {
   return Object.values(filters).some(Boolean);
 }
@@ -316,11 +333,11 @@ function IntentCell({ call: c }: { call: CallSummary }) {
   if (c.intent || c.resolution_status || c.category) {
     return (
       <>
-        {c.intent && <div className="intent">{c.intent}</div>}
+        {c.intent && <div className="intent" dir="auto" lang={scriptLang(c.intent)}>{c.intent}</div>}
         <div className="intent-tags">
-          {c.category && <span className="tag">{c.category}</span>}
-          {c.sentiment === "frustrated" && <span className="tag bad">frustrated</span>}
-          {c.escalation === "yes" && <span className="tag warn">escalate</span>}
+          {c.category && <span className="tag">{cap(c.category)}</span>}
+          {c.sentiment === "frustrated" && <span className="tag bad">Frustrated</span>}
+          {c.escalation === "yes" && <span className="tag warn">Escalation</span>}
         </div>
         {c.resolution_status && <span className={`badge ${resolutionTone(c.resolution_status)}`}><span className="badge-dot" />{RESOLUTION_LABEL[c.resolution_status]}</span>}
         {aj && isActive(aj.status) && <span className="muted small"> · updating…</span>}

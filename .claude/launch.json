@@ -20,6 +20,18 @@
         "dev"
       ],
       "port": 5173
+    },
+    {
+      "name": "demo",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "CALLINTEL_DATA_DIR=demo-data",
+        ".venv/bin/python",
+        "-m",
+        "callintel",
+        "serve"
+      ],
+      "port": 8600
     }
   ]
 }

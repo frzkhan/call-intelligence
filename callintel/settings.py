@@ -153,9 +153,26 @@ class FlagSettings(BaseModel):
         return [x.strip() for x in v if x.strip()]
 
 
+class PrivacySettings(BaseModel):
+    """Mask personal data (phone, email, card and ID numbers) when transcripts are shown.
+
+    Stored transcripts are never changed: search, re-analysis and word timings depend on them.
+    Managers and admins can reveal a masked transcript; every reveal is logged."""
+
+    mask_for: Literal["nobody", "agents", "everyone"] = "nobody"
+
+
+class CaseSettings(BaseModel):
+    """Calls from the same customer within this many days are linked into one case (a repeat contact)."""
+
+    repeat_window_days: int = Field(default=14, ge=1, le=180)
+
+
 class PoliciesSettings(BaseModel):
     retention: RetentionSettings = Field(default_factory=RetentionSettings)
     flags: FlagSettings = Field(default_factory=FlagSettings)
+    privacy: PrivacySettings = Field(default_factory=PrivacySettings)
+    cases: CaseSettings = Field(default_factory=CaseSettings)
 
 
 POLICY_KEY = "policies"
