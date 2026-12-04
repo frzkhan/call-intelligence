@@ -2,7 +2,7 @@
 
 Import customer-call recordings, transcribe them (Urdu, English, mixed), separate the speakers,
 and review them with click-to-seek playback. Everything runs and is stored on this computer;
-processing never contacts the internet. Product brief: `local_first_call_intelligence_mvp.md`.
+processing never contacts the internet.
 
 ![Manager overview: calls, average QA, weekly score trend, what calls are about, teams and recent calls](docs/manager-overview.png)
 
