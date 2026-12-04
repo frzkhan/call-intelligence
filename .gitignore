@@ -18,3 +18,4 @@ asr-eval/work/
 .ruff_cache/
 *.egg-info/
 *.tsbuildinfo
+demo-data/

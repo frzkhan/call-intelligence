@@ -40,6 +40,7 @@ export interface CoachingTask {
   id: number; agent_ref: string; call_id: number | null; scorecard_id: number | null;
   criterion_key: string | null; criterion_name: string | null; note: string | null;
   status: "open" | "done" | "cancelled"; created_by: string | null; created_at: string; done_at: string | null;
+  session_id?: number | null;
 }
 export interface CalibrationRow { name: string; reviews: number; ai_agreement_pct: number | null }
 export interface Calibration { window: WindowInfo; reviews: number; ai_agreement_pct: number | null; criteria: CalibrationRow[] }
@@ -66,6 +67,49 @@ export interface Policies {
     enabled: boolean; cancel_terms: string[]; supervisor_terms: string[]; promise_terms: string[];
     required_phrases: string[]; max_agent_talk_pct: number; max_monologue_s: number;
   };
+  privacy: { mask_for: "nobody" | "agents" | "everyone" };
+  cases: { repeat_window_days: number };
+}
+
+export interface Dispute {
+  id: number; call_id: number; item_id: number; agent_ref: string | null; raised_by: string | null; reason: string;
+  status: "open" | "upheld" | "rejected"; resolution_note: string | null; resolved_by: string | null;
+  resolved_at: string | null; created_at: string;
+  criterion?: string; call?: { id: number; original_filename: string; agent_ref: string | null; imported_at: string };
+}
+export interface EvalAck { username: string | null; comment: string | null; at: string }
+export interface Moment {
+  id: number; name: string; description: string | null; phrases: string[]; speaker: "any" | "agent" | "customer";
+  enabled: boolean; created_by: string | null; updated_at: string; calls: number; share: number | null; trend: number[];
+}
+export interface MomentInput { name: string; description?: string | null; phrases: string[]; speaker: Moment["speaker"]; enabled: boolean }
+export interface MomentPreview {
+  checked: number; matched: number;
+  examples: { call_id: number; original_filename: string; agent_ref: string | null; line: number; text: string }[];
+}
+export interface CallMoment { id: number; name: string; evidence: number[]; hits: number }
+export interface CaseBrief {
+  id: number; customer_ref: string | null; status: "open" | "closed"; title: string | null;
+  calls: { id: number; imported_at: string; agent_ref: string | null; current: boolean }[];
+}
+export interface CaseRow {
+  id: number; customer_ref: string | null; title: string | null; status: "open" | "closed"; created_at: string;
+  last_call_at: string | null; closed_at: string | null; closed_by: string | null; calls: number;
+  issue?: string | null; latest_resolution?: Resolution | null;
+  timeline?: {
+    id: number; original_filename: string; imported_at: string; agent_ref: string | null; team_ref: string | null;
+    duration_s: number | null; summary: string | null; reason: string | null; resolution_status: Resolution | null;
+    sentiment: string | null;
+  }[];
+}
+export interface CaseList { window: string; cases: number; repeat_cases: number; repeat_rate: number | null; items: CaseRow[] }
+interface SessionCallBrief { id: number; original_filename: string; imported_at: string; duration_s: number | null; summary: string | null }
+export interface CoachingSession {
+  id: number; agent_ref: string; title: string; scheduled_for: string | null; status: "planned" | "completed" | "cancelled";
+  notes: string | null; agent_ack_at: string | null; agent_comment: string | null; created_by: string | null;
+  created_at: string; completed_at: string | null; task_count: number; call_count: number;
+  tasks?: { id: number; criterion_name: string | null; note: string | null; status: string; call: SessionCallBrief | null }[];
+  calls?: { id: number; note: string | null; start: number | null; call: SessionCallBrief | null }[];
 }
 
 export interface CallSummary {
@@ -82,6 +126,8 @@ export interface CallSummary {
   agent_ref: string | null;
   team_ref: string | null;
   direction: string | null;
+  customer_ref: string | null;
+  case_id: number | null;
   status: JobStatus | "not_processed";
   current_job_id: number | null;
   latest_job: Job | null;
@@ -114,10 +160,12 @@ export interface EvalItem {
   evidence: number[]; quote: string | null; start: number | null; end: number | null;
   override: { status: QaStatus; score: number | null; reason: string; at: string } | null;
   status: QaStatus; points: number | null;
+  disputes?: Dispute[];
 }
 export interface Evaluation {
   id: number; job_id: number; scorecard_id: number; scorecard_name: string; version: number; version_id: number;
   model: string; created_at: string; stale: boolean; ai_score: QaScore; score: QaScore; items: EvalItem[];
+  acks?: EvalAck[];
 }
 export interface QaEntry { scorecard_id: number; scorecard_name: string; archived: boolean; job: Job | null; evaluation: Evaluation | null }
 
@@ -244,6 +292,10 @@ export interface CallDetail extends CallSummary {
   flags: Flag[];
   legal_hold: boolean;
   notes: CallNote[];
+  moments?: CallMoment[];
+  case?: CaseBrief | null;
+  masked?: boolean;
+  can_reveal?: boolean;
 }
 
 export interface AnalysisSettings {
@@ -342,7 +394,7 @@ export interface Overview {
   trend: TrendPoint[];
   categories: { key: string; calls: number }[];
   sentiments: Record<string, number>;
-  teams: { team: string; calls: number; agents: number; avg_pct: number | null }[];
+  teams: { team: string; calls: number; agents: number; avg_pct: number | null; scorecard?: string | null }[];
   recent: { id: number; filename: string; imported_at: string; agent_ref: string | null; team_ref: string | null;
     category: string | null; sentiment: string | null; pct: number | null; flags: number; needs_review: boolean }[];
 }
@@ -412,10 +464,16 @@ export const api = {
   agentDetail: (name: string, window: string) =>
     request<AgentDetail>(`/api/agents/detail?name=${encodeURIComponent(name)}&window=${encodeURIComponent(window)}`),
   agentNames: () => request<{ agents: string[]; teams: string[] }>("/api/agents/names"),
-  call: (id: number, words = false) => request<CallDetail>(`/api/calls/${id}${words ? "?words=true" : ""}`),
-  upload: (files: File[]) => {
+  call: (id: number, words = false, reveal = false) => {
+    const qs = new URLSearchParams();
+    if (words) qs.set("words", "true");
+    if (reveal) qs.set("reveal", "true");
+    return request<CallDetail>(`/api/calls/${id}${qs.size ? `?${qs}` : ""}`);
+  },
+  upload: (files: File[], meta: Record<string, string> = {}) => {
     const fd = new FormData();
     files.forEach((f) => fd.append("files", f));
+    Object.entries(meta).forEach(([k, v]) => { if (v.trim()) fd.append(k, v.trim()); });
     return request<{ results: UploadResult[] }>("/api/calls", { method: "POST", body: fd });
   },
   audioUrl: (id: number) => `/api/calls/${id}/audio`,
@@ -481,6 +539,39 @@ export const api = {
   deleteNote: (noteId: number) => request<void>(`/api/notes/${noteId}`, { method: "DELETE" }),
   search: (q: string, expand = false) =>
     request<SearchResult>(`/api/search?q=${encodeURIComponent(q)}${expand ? "&expand=true" : ""}`),
+
+  // Disputes, acknowledgements, moments, coaching sessions, cases
+  navCounts: () => request<{ disputes?: number; sessions?: number; feedback?: number }>("/api/nav-counts"),
+  dispute: (itemId: number, reason: string) =>
+    request<Dispute>(`/api/criterion-evaluations/${itemId}/dispute`, json("POST", { reason })),
+  disputes: (status: string | null = "open") => request<Dispute[]>(`/api/disputes${status ? `?status=${status}` : ""}`),
+  decideDispute: (id: number, body: { decision: "upheld" | "rejected"; note?: string | null; status?: QaStatus | null }) =>
+    request<Dispute>(`/api/disputes/${id}`, json("PATCH", body)),
+  acknowledge: (evaluationId: number, comment?: string | null) =>
+    request<{ acks: EvalAck[] }>(`/api/evaluations/${evaluationId}/acknowledge`, json("POST", { comment })),
+  myFeedback: () => request<{ evaluations: { evaluation_id: number; call_id: number; original_filename: string; imported_at: string; score: number | null; acknowledged: boolean }[]; unacknowledged: number }>("/api/my/feedback"),
+  moments: (window: string) => request<{ window: string; calls: number; moments: Moment[] }>(`/api/moments?window=${window}`),
+  createMoment: (b: MomentInput) => request<Moment>("/api/moments", json("POST", b)),
+  updateMoment: (id: number, b: MomentInput) => request<Moment>(`/api/moments/${id}`, json("PUT", b)),
+  deleteMoment: (id: number) => request<void>(`/api/moments/${id}`, { method: "DELETE" }),
+  previewMoment: (b: MomentInput) => request<MomentPreview>("/api/moments/preview", json("POST", b)),
+  sessions: (params: { agent?: string; status?: string } = {}) =>
+    request<CoachingSession[]>(`/api/coaching/sessions?${new URLSearchParams(Object.entries(params).filter(([, v]) => v) as [string, string][])}`),
+  session: (id: number) => request<CoachingSession>(`/api/coaching/sessions/${id}`),
+  createSession: (b: { agent_ref: string; title: string; scheduled_for?: string | null; notes?: string | null; task_ids?: number[]; call_ids?: number[] }) =>
+    request<CoachingSession>("/api/coaching/sessions", json("POST", b)),
+  updateSession: (id: number, b: { title?: string; scheduled_for?: string | null; notes?: string | null; status?: CoachingSession["status"]; add_task_ids?: number[]; add_call_ids?: number[]; remove_call_ids?: number[] }) =>
+    request<CoachingSession>(`/api/coaching/sessions/${id}`, json("PATCH", b)),
+  ackSession: (id: number, comment?: string | null) =>
+    request<CoachingSession>(`/api/coaching/sessions/${id}/acknowledge`, json("POST", { comment })),
+  cases: (p: { window?: string; status?: string; q?: string; repeat_only?: boolean } = {}) =>
+    request<CaseList>(`/api/cases?${new URLSearchParams(Object.entries(p).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => [k, String(v)]))}`),
+  case: (id: number) => request<CaseRow>(`/api/cases/${id}`),
+  updateCase: (id: number, b: { status?: "open" | "closed"; title?: string | null }) => request<CaseRow>(`/api/cases/${id}`, json("PATCH", b)),
+  linkCall: (callId: number, otherCallId: number) => request<CaseBrief>(`/api/calls/${callId}/case`, json("POST", { other_call_id: otherCallId })),
+  unlinkCall: (callId: number) => request<null>(`/api/calls/${callId}/case`, { method: "DELETE" }),
+  setCustomer: (callId: number, customer_ref: string | null) =>
+    request<CaseBrief | null>(`/api/calls/${callId}/customer`, json("PATCH", { customer_ref })),
 
   // Policies, exports and downloads
   policies: () => request<Policies>("/api/policies"),

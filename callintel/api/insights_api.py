@@ -10,8 +10,10 @@ from sqlalchemy.orm import Session
 
 from callintel import insights, jobs
 from callintel.api.serialize import iso
+from callintel.auth import AnyUser
 from callintel.db import get_db
 from callintel.models import Call, CallAnalysis, InsightRun
+from callintel.redact import redact_deep, viewer_masked
 
 router = APIRouter(prefix="/api")
 DB = Annotated[Session, Depends(get_db)]
@@ -83,11 +85,11 @@ def history(db: DB, limit: int = 30):
 
 
 @router.get("/insights/{run_id}")
-def get_run(run_id: int, db: DB):
+def get_run(run_id: int, db: DB, user: AnyUser):
     r = db.get(InsightRun, run_id)
     if not r:
         raise HTTPException(404, "Not found")
-    return {**run_summary(r), "result": r.result}
+    return {**run_summary(r), "result": redact_deep(r.result) if viewer_masked(db, user) else r.result}
 
 
 @router.delete("/insights/{run_id}", status_code=204)

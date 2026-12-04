@@ -1,17 +1,25 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type People, type Answered, type CallDetail, type EvalItem, type Finding, type Flag, type QaEntry, type QaStatus, type Role, type Segment, type Speaker, type Statement } from "../api";
-import { Calendar, ChevronDown, ChevronRight, Clock, Download, FileAudio, GraduationCap, Hash, RotateCcw, ShieldAlert, User } from "lucide-react";
+import { api, type People, type Answered, type CallDetail, type Dispute, type EvalItem, type Evaluation, type Finding, type Flag, type QaEntry, type QaStatus, type Role, type Segment, type Speaker, type Statement } from "../api";
+import { Calendar, CheckCircle2, ChevronDown, ChevronRight, Clock, Download, EyeOff, FileAudio, FolderOpen, GraduationCap, Hash, Link2, MessageSquareWarning, RotateCcw, ShieldAlert, Sparkles, Unlink, User } from "lucide-react";
 import { ErrorText, StatusBadge } from "../components";
 import { PeopleForm } from "../people";
 import { useAccess } from "../auth";
-import { bytes, clock, dateTime, isActive, QA_LABEL, qaTone, RESOLUTION_LABEL, resolutionTone, ROLE_LABEL, scoreTone, speakerColor, STAGE_LABEL, voiceName } from "../format";
+import { bytes, clock, dateTime, isActive, scriptLang, QA_LABEL, qaTone, RESOLUTION_LABEL, resolutionTone, ROLE_LABEL, scoreTone, speakerColor, STAGE_LABEL, voiceName } from "../format";
 
+/** Keyed by call id: moving from one call to another (case links, search) starts fresh, so a
+ *  "Show original" on one call never carries over to the next. */
 export default function CallDetailPage() {
   const id = Number(useParams().id);
+  return <CallDetailView key={id} id={id} />;
+}
+
+function CallDetailView({ id }: { id: number }) {
   const qc = useQueryClient();
-  const call = useQuery({ queryKey: ["call", id], queryFn: () => api.call(id) });
+  // Revealing masked personal details is a separate, audited request; it lasts until the page is left.
+  const [reveal, setReveal] = useState(false);
+  const call = useQuery({ queryKey: ["call", id, reveal ? "revealed" : "default"], queryFn: () => api.call(id, false, reveal) });
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["call", id] });
     qc.invalidateQueries({ queryKey: ["calls"] });
@@ -91,6 +99,15 @@ export default function CallDetailPage() {
       <ErrorText error={retry.error || cancel.error || reprocess.error} />
       {job?.status === "failed" && <div className="banner error">Processing failed: {job.error}</div>}
       {job?.cancel_requested && isActive(job.status) && <div className="banner">Cancelling after the current step finishes…</div>}
+
+      {c.masked && (
+        <div className="banner masked-banner">
+          <EyeOff size={15} aria-hidden />
+          <span>Personal details (phone, account, card and CNIC numbers, emails) are hidden on this call.</span>
+          {c.can_reveal && <button className="link" onClick={() => setReveal(true)} title="Your access is recorded in the activity log">Show original</button>}
+        </div>
+      )}
+      {reveal && !c.masked && <div className="banner masked-banner"><EyeOff size={15} aria-hidden /><span>Showing the original transcript. This view was recorded in the activity log.</span><button className="link" onClick={() => setReveal(false)}>Hide again</button></div>}
 
       <Review call={c} />
       <JobHistory call={c} />
@@ -223,7 +240,7 @@ function Review({ call }: { call: CallDetail }) {
       </div>
 
       <div className={`review-layout ${call.current_job_id ? "" : "single"}`}>
-        {call.current_job_id && <div className="area-overview"><Overview call={call} jump={jump} /><CallNotes call={call} /></div>}
+        {call.current_job_id && <div className="area-overview"><Overview call={call} jump={jump} /><ContextCard call={call} jump={jump} /><CallNotes call={call} /></div>}
 
         <aside className="area-side">
           <SpeakersPanel call={call} />
@@ -273,6 +290,94 @@ function speakerName(s: Speaker | undefined) {
 
 function sentimentTone(v: string) {
   return v === "frustrated" ? "bad" : v === "negative" ? "warn" : v === "positive" ? "ok" : "muted";
+}
+
+/** Who the customer is, their other calls about the same issue, and the moments spotted on this call. */
+function ContextCard({ call, jump }: { call: CallDetail; jump: (idx: number) => void }) {
+  const moments = call.moments ?? [];
+  return (
+    <section className="card context-card" aria-label="Customer and moments">
+      <CasePanel call={call} />
+      <div className="context-col">
+        <div className="section-head"><h2><Sparkles size={15} aria-hidden /> Moments</h2></div>
+        {moments.length === 0 ? (
+          <p className="muted small">None of your moments came up on this call. <Link to="/moments">Manage moments</Link></p>
+        ) : (
+          <ul className="moment-list">
+            {moments.map((m) => (
+              <li key={m.id}>
+                <Link to={`/?moment=${m.id}`} className="moment-name" title="Other calls with this moment">{m.name}</Link>
+                {m.hits > 1 && <span className="muted small">{m.hits} times</span>}
+                <Evidence ev={m.evidence} segs={call.segments} jump={jump} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function CasePanel({ call }: { call: CallDetail }) {
+  const qc = useQueryClient();
+  const { manage } = useAccess();
+  const [mode, setMode] = useState<"customer" | "link" | null>(null);
+  const [ref, setRef] = useState(call.customer_ref ?? "");
+  const [other, setOther] = useState("");
+  const refresh = () => { setMode(null); qc.invalidateQueries({ queryKey: ["call", call.id] }); qc.invalidateQueries({ queryKey: ["calls"] }); qc.invalidateQueries({ queryKey: ["cases"] }); };
+  const setCustomer = useMutation({ mutationFn: () => api.setCustomer(call.id, ref.trim() || null), onSuccess: refresh });
+  const link = useMutation({ mutationFn: () => api.linkCall(call.id, Number(other.replace(/^#/, ""))), onSuccess: refresh });
+  const unlink = useMutation({ mutationFn: () => api.unlinkCall(call.id), onSuccess: refresh });
+  const cs = call.case;
+  const others = cs ? cs.calls.filter((x) => !x.current) : [];
+  return (
+    <div className="context-col">
+      <div className="section-head">
+        <h2><FolderOpen size={15} aria-hidden /> Customer</h2>
+        {cs && manage && <Link className="small" to={`/cases/${cs.id}`}>Open case</Link>}
+      </div>
+      {mode === "customer" ? (
+        <form className="inline-form" onSubmit={(e) => { e.preventDefault(); setCustomer.mutate(); }}>
+          <input autoFocus placeholder="Account or phone number" value={ref} onChange={(e) => setRef(e.target.value)} aria-label="Customer reference" />
+          <button type="submit" disabled={setCustomer.isPending}>Save</button>
+          <button type="button" className="quiet" onClick={() => setMode(null)}>Cancel</button>
+        </form>
+      ) : mode === "link" ? (
+        <form className="inline-form" onSubmit={(e) => { e.preventDefault(); link.mutate(); }}>
+          <input autoFocus placeholder="Call number, e.g. 42" inputMode="numeric" value={other} onChange={(e) => setOther(e.target.value)} aria-label="Call to link with" required />
+          <button type="submit" disabled={link.isPending || !/^#?\d+$/.test(other.trim())}>Link</button>
+          <button type="button" className="quiet" onClick={() => setMode(null)}>Cancel</button>
+        </form>
+      ) : (
+        <dl className="ctx-kv">
+          <div><dt>Customer</dt><dd>{call.customer_ref ?? <span className="muted">Not recorded</span>}
+            {manage && <button className="link small" onClick={() => { setRef(call.customer_ref ?? ""); setMode("customer"); }}>{call.customer_ref ? "Change" : "Add"}</button>}</dd></div>
+          <div><dt>Contact history</dt><dd>
+            {!cs ? <span className="muted">No other calls linked</span>
+              : others.length === 0 ? <span className="muted">First call on this case</span>
+              : <span><strong>{cs.calls.findIndex((x) => x.current) + 1}</strong> of {cs.calls.length} calls on this case{cs.status === "closed" && " · closed"}</span>}
+          </dd></div>
+        </dl>
+      )}
+      {others.length > 0 && mode === null && (
+        <ol className="case-calls">
+          {cs!.calls.map((x) => (
+            <li key={x.id} className={x.current ? "current" : ""}>
+              {x.current ? <span>This call</span> : <Link to={`/calls/${x.id}`}>Call #{x.id}</Link>}
+              <span className="muted small">{dateTime(x.imported_at)}{x.agent_ref && ` · ${x.agent_ref}`}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {manage && mode === null && (
+        <div className="row-actions">
+          <button className="link small" onClick={() => setMode("link")}><Link2 size={12} aria-hidden /> Link to another call</button>
+          {cs && <button className="link small" onClick={() => unlink.mutate()} disabled={unlink.isPending}><Unlink size={12} aria-hidden /> Remove from case</button>}
+        </div>
+      )}
+      <ErrorText error={setCustomer.error || link.error || unlink.error} />
+    </div>
+  );
 }
 
 function CallNotes({ call }: { call: CallDetail }) {
@@ -351,7 +456,7 @@ function SegmentRow(props: {
           {lowConf && <span className="tag warn" title={`Average word confidence ${(seg.confidence! * 100).toFixed(0)}%`}>low confidence</span>}
           {move.isError && <span className="error-text">{(move.error as Error).message}</span>}
         </div>
-        <p className="seg-text" dir="auto" lang="ur">
+        <p className="seg-text" dir="auto" lang={scriptLang(seg.text)}>
           {words && words.length > 0 ? <WordConfidence text={seg.text} words={words} /> : seg.text}
         </p>
       </div>
@@ -453,7 +558,7 @@ function SpeakersPanel({ call }: { call: CallDetail }) {
                     {s.role_source === "channel" && <span className="tag" title="Separate recording channels: each voice is on its own channel.">separate channels</span>}
                     <span className="muted small">{clock(talk.get(s.id) ?? 0)} speaking</span>
                   </div>
-                  {sample && <p className="sample" dir="auto" lang="ur">“{sample.text.slice(0, 80)}{sample.text.length > 80 ? "…" : ""}”</p>}
+                  {sample && <p className="sample" dir="auto" lang={scriptLang(sample.text)}>“{sample.text.slice(0, 80)}{sample.text.length > 80 ? "…" : ""}”</p>}
                   <div className="role-buttons" role="radiogroup" aria-label={`Role for ${speakerName(s)}`}>
                     {(["agent", "customer", "other"] as Role[]).map((r) => (
                       <button key={r} role="radio" aria-checked={s.role === r} className={s.role === r ? "selected" : ""} disabled={!manage} onClick={() => assign(s, s.role === r && s.role_source === "manual" ? "unknown" : r)}>
@@ -577,7 +682,7 @@ function FlagRow({ flag, jump, act, canAct }: {
   return (
     <li className={`flag ${flag.severity}`}>
       <div className="flag-main">
-        <span className={`badge ${tone}`}>{flag.severity}</span>
+        <span className={`badge ${tone}`}>{flag.severity.charAt(0).toUpperCase() + flag.severity.slice(1)}</span>
         <strong>{flag.label ?? flag.type}</strong>
         <span className="muted small"> · {flag.explanation}</span>
         {flag.evidence.length > 0 && (
@@ -845,7 +950,8 @@ function QaCard({ q, call, jump, onRescore, rescoreDisabled }: {
   const s = ev?.score;
   const overridden = ev && ev.items.some((i) => i.override);
   // What a reviewer needs to look at comes first; passes and "doesn't apply" sit behind a toggle.
-  const attention = ev ? ev.items.filter((i) => i.status === "fail" || i.status === "partial" || i.status === "uncertain") : [];
+  // Disputed items stay visible even once upheld, so the agent sees the outcome without digging.
+  const attention = ev ? ev.items.filter((i) => i.status === "fail" || i.status === "partial" || i.status === "uncertain" || (i.disputes?.length ?? 0) > 0) : [];
   const rest = ev ? ev.items.filter((i) => !attention.includes(i)) : [];
   const [showRest, setShowRest] = useState(false);
 
@@ -904,6 +1010,7 @@ function QaCard({ q, call, jump, onRescore, rescoreDisabled }: {
               )}
             </>
           )}
+          <Acknowledgement ev={ev} call={call} />
           <p className="note">
             <span title={`Model: ${ev.model}`}>Scored by the AI on this computer</span>, {dateTime(ev.created_at)}. Pass earns full points, partly earns half, fail earns none. Criteria that didn't apply or couldn't be judged are left out of the score.{" "}
             {manage && !ev.stale && <button className="link" onClick={onRescore} disabled={rescoreDisabled || !!running}>Score again</button>}
@@ -921,8 +1028,12 @@ function QaItem({ it, segs, jump, callId, agentRef, scorecardId }: {
   it: EvalItem; segs: Segment[]; jump: (i: number) => void; callId: number;
   agentRef: string | null; scorecardId: number;
 }) {
-  const [mode, setMode] = useState<"override" | "review" | "coach" | null>(null);
-  const { manage } = useAccess();
+  const [mode, setMode] = useState<"override" | "review" | "coach" | "dispute" | null>(null);
+  const { manage, agent } = useAccess();
+  const disputes = it.disputes ?? [];
+  const open = disputes.find((d) => d.status === "open");
+  const last = disputes[disputes.length - 1];
+  const canDispute = !open && (it.status === "fail" || it.status === "partial" || it.status === "uncertain");
   return (
     <li className={`qa-item st-${it.status} ${it.override ? "overridden" : ""}`}>
       <div className="qa-item-head">
@@ -937,7 +1048,7 @@ function QaItem({ it, segs, jump, callId, agentRef, scorecardId }: {
       {it.quote && it.start != null && (
         <button className="qa-quote" onClick={() => jump(it.evidence[0])} title="Play this moment">
           <span className="ev">{clock(it.start)}–{clock(it.end)}</span>
-          <span className="quote-text" dir="auto" lang="ur">“{it.quote}”</span>
+          <span className="quote-text" dir="auto" lang={scriptLang(it.quote)}>“{it.quote}”</span>
         </button>
       )}
       {it.evidence.length > 1 && <Evidence ev={it.evidence.slice(1)} segs={segs} jump={jump} />}
@@ -947,7 +1058,10 @@ function QaItem({ it, segs, jump, callId, agentRef, scorecardId }: {
           {it.override.score != null && ` (${it.override.score} points)`}: {it.override.reason} <span className="muted">· {dateTime(it.override.at)}</span>
         </p>
       )}
-      {!manage ? null : mode === "override" ? <OverrideForm it={it} callId={callId} onClose={() => setMode(null)} /> : mode === "review" ? (
+      {last && <DisputeStatus d={open ?? last} callId={callId} />}
+      {mode === "dispute" ? <DisputeForm it={it} callId={callId} onClose={() => setMode(null)} />
+        : agent ? (canDispute && <div className="qa-actions"><button className="link small" onClick={() => setMode("dispute")}><MessageSquareWarning size={12} aria-hidden /> Dispute this score</button></div>)
+        : !manage ? null : mode === "override" ? <OverrideForm it={it} callId={callId} onClose={() => setMode(null)} /> : mode === "review" ? (
         <IndependentReview it={it} onClose={() => setMode(null)} />
       ) : mode === "coach" ? (
         <CoachingForm it={it} agentRef={agentRef} callId={callId} scorecardId={scorecardId} onClose={() => setMode(null)} />
@@ -961,6 +1075,107 @@ function QaItem({ it, segs, jump, callId, agentRef, scorecardId }: {
         </div>
       )}
     </li>
+  );
+}
+
+const DISPUTE_LABEL: Record<Dispute["status"], string> = { open: "Disputed, waiting for a reviewer", upheld: "Dispute upheld", rejected: "Dispute rejected" };
+
+function DisputeStatus({ d, callId }: { d: Dispute; callId: number }) {
+  const qc = useQueryClient();
+  const { manage } = useAccess();
+  const [deciding, setDeciding] = useState<"upheld" | "rejected" | null>(null);
+  const [note, setNote] = useState("");
+  const decide = useMutation({
+    mutationFn: () => api.decideDispute(d.id, { decision: deciding!, note: note.trim() || null }),
+    onSuccess: () => { setDeciding(null); for (const k of [["call", callId], ["disputes"], ["nav-counts"]]) qc.invalidateQueries({ queryKey: k }); },
+  });
+  const tone = d.status === "open" ? "warn" : d.status === "upheld" ? "ok" : "";
+  return (
+    <div className={`dispute ${d.status}`}>
+      <div className="dispute-head">
+        <span className={`badge ${tone}`}><span className="badge-dot" />{DISPUTE_LABEL[d.status]}</span>
+        <span className="muted small">{d.raised_by ?? "agent"} · {dateTime(d.created_at)}</span>
+      </div>
+      <p className="dispute-reason">“{d.reason}”</p>
+      {d.status !== "open" && (d.resolution_note || d.resolved_by) && (
+        <p className="small"><span className="muted">{d.resolved_by ?? "Reviewer"}:</span> {d.resolution_note ?? (d.status === "upheld" ? "Score corrected." : "")}</p>
+      )}
+      {manage && d.status === "open" && (deciding ? (
+        <form className="override-form" onSubmit={(e) => { e.preventDefault(); decide.mutate(); }}>
+          <input autoFocus value={note} onChange={(e) => setNote(e.target.value)} required={deciding === "rejected"}
+            placeholder={deciding === "rejected" ? "Why the score stands (the agent will see this)" : "Optional note to the agent"} />
+          <ErrorText error={decide.error} />
+          <div className="row">
+            <button type="submit" disabled={decide.isPending}>{deciding === "upheld" ? "Uphold and mark as passed" : "Reject dispute"}</button>
+            <button type="button" className="quiet" onClick={() => setDeciding(null)}>Cancel</button>
+          </div>
+        </form>
+      ) : (
+        <div className="row">
+          <button className="sm" onClick={() => setDeciding("upheld")}>Uphold</button>
+          <button className="sm quiet" onClick={() => setDeciding("rejected")}>Reject</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function DisputeForm({ it, callId, onClose }: { it: EvalItem; callId: number; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [reason, setReason] = useState("");
+  const save = useMutation({
+    mutationFn: () => api.dispute(it.id, reason.trim()),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["call", callId] }); onClose(); },
+  });
+  return (
+    <form className="override-form" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+      <strong className="small">Dispute “{it.name}”</strong>
+      <textarea autoFocus rows={2} placeholder="What did the AI get wrong? Point to the moment if you can, e.g. I offered the refund at 2:15." value={reason} onChange={(e) => setReason(e.target.value)} required minLength={5} />
+      <ErrorText error={save.error} />
+      <div className="row">
+        <button type="submit" disabled={save.isPending || reason.trim().length < 5}>Send to reviewer</button>
+        <button type="button" className="quiet" onClick={onClose}>Cancel</button>
+      </div>
+      <span className="hint">A manager will look at the recording and either correct the score or explain why it stands.</span>
+    </form>
+  );
+}
+
+/** The agent confirms they have read their scorecard; managers see who has. */
+function Acknowledgement({ ev, call }: { ev: Evaluation; call: CallDetail }) {
+  const qc = useQueryClient();
+  const { agent, user } = useAccess();
+  const [open, setOpen] = useState(false);
+  const [comment, setComment] = useState("");
+  const ack = useMutation({
+    mutationFn: () => api.acknowledge(ev.id, comment.trim() || null),
+    onSuccess: () => { setOpen(false); for (const k of [["call", call.id], ["my-feedback"], ["nav-counts"]]) qc.invalidateQueries({ queryKey: k }); },
+  });
+  const acks = ev.acks ?? [];
+  const mine = acks.some((a) => a.username === user.username);
+  if (!agent && acks.length === 0) return <p className="ack-line muted small">Not yet acknowledged by the agent.</p>;
+  return (
+    <div className="ack">
+      {acks.map((a, i) => (
+        <p key={i} className="ack-line small"><CheckCircle2 size={14} className="ok-t" aria-hidden />
+          <span>Acknowledged by <strong>{a.username ?? "agent"}</strong> · {dateTime(a.at)}{a.comment && <> · <span className="muted">“{a.comment}”</span></>}</span></p>
+      ))}
+      {agent && !mine && (open ? (
+        <form className="override-form" onSubmit={(e) => { e.preventDefault(); ack.mutate(); }}>
+          <input autoFocus placeholder="Optional comment for your manager" value={comment} onChange={(e) => setComment(e.target.value)} />
+          <ErrorText error={ack.error} />
+          <div className="row">
+            <button type="submit" disabled={ack.isPending}>Acknowledge</button>
+            <button type="button" className="quiet" onClick={() => setOpen(false)}>Cancel</button>
+          </div>
+        </form>
+      ) : (
+        <div className="ack-cta">
+          <span className="small">Read through the scores? Let your manager know.</span>
+          <button className="sm" onClick={() => setOpen(true)}><CheckCircle2 size={14} aria-hidden /> Acknowledge</button>
+        </div>
+      ))}
+    </div>
   );
 }
 

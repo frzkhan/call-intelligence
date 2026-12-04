@@ -91,7 +91,7 @@ export default function OverviewPage() {
                           <td>{t.team}</td>
                           <td className="num">{t.agents}</td>
                           <td className="num">{t.calls}</td>
-                          <td className={`num ${scoreTone(t.avg_pct)}`}>{pct(t.avg_pct)}</td>
+                          <td className="num"><span className={`score small-score ${scoreTone(t.avg_pct)}`}>{pct(t.avg_pct)}</span>{t.scorecard && <div className="muted small">{t.scorecard}</div>}</td>
                         </tr>
                       ))}
                     </tbody>

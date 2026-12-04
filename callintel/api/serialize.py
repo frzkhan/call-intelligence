@@ -48,7 +48,8 @@ def call_summary(c: Call, speakers: list[Speaker] | None = None,
         "duration_s": c.duration_s, "sample_rate": c.sample_rate, "channels": c.channels, "codec": c.codec,
         "imported_at": iso(c.imported_at), "import_method": c.import_method, "source_id": c.source_id,
         "external_call_id": c.external_call_id, "agent_ref": c.agent_ref, "team_ref": c.team_ref,
-        "direction": c.direction, "status": jobs_mod.call_status(c), "current_job_id": c.current_job_id,
+        "direction": c.direction, "customer_ref": c.customer_ref, "case_id": c.case_id,
+        "status": jobs_mod.call_status(c), "current_job_id": c.current_job_id,
         "latest_job": job_dict(latest),
         "speaker_count": len(speakers),
         "roles_assigned": bool(speakers) and all(s.role != "unknown" for s in speakers),
@@ -83,8 +84,15 @@ def segment_dict(s: TranscriptSegment, words: list | None = None) -> dict[str, A
     return out
 
 
+def flag_label(kind: str) -> str:
+    """Readable name for a flag type, including ones the model invents (e.g. "unsanctioned_promises")."""
+    from callintel.rules import FLAG_LABELS
+    return FLAG_LABELS.get(kind) or kind.replace("_", " ").strip().capitalize()
+
+
 def flag_dict(f: Any) -> dict[str, Any]:
-    return {"id": f.id, "type": f.type, "severity": f.severity, "explanation": f.explanation,
+    return {"id": f.id, "type": f.type, "label": flag_label(f.type), "severity": f.severity,
+            "explanation": f.explanation,
             "evidence": f.evidence or [], "confidence": f.confidence, "source": f.source,
             "status": f.review_status, "note": f.review_note, "reviewed_by": f.reviewed_by,
             "reviewed_at": iso(f.reviewed_at), "created_at": iso(f.created_at)}

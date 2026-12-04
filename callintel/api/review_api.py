@@ -13,7 +13,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from callintel import auth, rules
-from callintel.api.serialize import flag_dict, iso, roles_state
+from callintel.api.serialize import flag_dict, flag_label, iso, roles_state
 from callintel.auth import AnyUser, Manager
 from callintel.db import get_db
 from callintel.insights import WINDOWS, window_bounds
@@ -32,6 +32,7 @@ from callintel.models import (
     TranscriptSegment,
     utcnow,
 )
+from callintel.redact import redact, viewer_masked
 from callintel.settings import get_policies
 
 router = APIRouter(prefix="/api")
@@ -48,7 +49,7 @@ def list_flags(db: DB, _: Manager, status: str = "open", severity: str | None = 
         stmt = stmt.where(CallFlag.review_status == status)
     if severity:
         stmt = stmt.where(CallFlag.severity == severity)
-    return [{**flag_dict(f), "label": FLAG_LABEL.get(f.type, f.type)} for f in db.scalars(stmt)]
+    return [flag_dict(f) for f in db.scalars(stmt)]
 
 
 class FlagReview(BaseModel):
@@ -67,7 +68,7 @@ def review_flag(flag_id: int, body: FlagReview, db: DB, user: Manager, request: 
     f.reviewed_at = utcnow() if body.status != "open" else None
     auth.record(db, request, "flag_reviewed", target=f"call:{f.call_id}", flag=f.type, status=body.status)
     db.commit()
-    return {**flag_dict(f), "label": FLAG_LABEL.get(f.type, f.type)}
+    return flag_dict(f)
 
 
 @router.post("/calls/{call_id}/flags/refresh")
@@ -119,7 +120,7 @@ def review_queue(db: DB, user: Manager, window: str = "last_90", limit: int = 10
             speakers.setdefault(s.job_id, []).append(s)
     out = []
     for c in calls:
-        reasons = [FLAG_LABEL.get(f.type, f.type) for f in flags.get(c.id, [])]
+        reasons = [flag_label(f.type) for f in flags.get(c.id, [])]
         state = roles_state(speakers.get(c.current_job_id, [])) if c.current_job_id else "none"
         if state in ("none", "partial") and c.current_job_id:
             reasons.append("Voices not identified")
@@ -129,11 +130,16 @@ def review_queue(db: DB, user: Manager, window: str = "last_90", limit: int = 10
         out.append({"id": c.id, "filename": c.original_filename, "imported_at": iso(c.imported_at),
                     "agent_ref": c.agent_ref, "team_ref": c.team_ref, "duration_s": c.duration_s,
                     "severity": sev, "reasons": reasons,
-                    "flags": [{**flag_dict(f), "label": FLAG_LABEL.get(f.type, f.type)}
+                    "flags": [flag_dict(f)
                               for f in flags.get(c.id, [])]})
     out.sort(key=lambda r: (-SEVERITY_RANK.get(r["severity"] or "", 0), "Voices not identified" not in r["reasons"],
                             r["imported_at"]))
-    return {"window": {"key": window, "label": label}, "total": len(out), "items": out[:limit]}
+    items = out[:limit]
+    if viewer_masked(db, user):
+        for it in items:
+            for f in it["flags"]:
+                f["explanation"] = redact(f["explanation"]) if f.get("explanation") else f.get("explanation")
+    return {"window": {"key": window, "label": label}, "total": len(out), "items": items}
 
 
 # --- call notes ----------------------------------------------------------------------------------
@@ -197,7 +203,7 @@ def _coaching_dict(t: CoachingTask) -> dict:
     return {"id": t.id, "agent_ref": t.agent_ref, "call_id": t.call_id, "scorecard_id": t.scorecard_id,
             "criterion_key": t.criterion_key, "criterion_name": t.criterion_name, "note": t.note,
             "status": t.status, "created_by": t.created_by, "created_at": iso(t.created_at),
-            "done_at": iso(t.done_at)}
+            "done_at": iso(t.done_at), "session_id": t.session_id}
 
 
 @router.post("/coaching", status_code=201)

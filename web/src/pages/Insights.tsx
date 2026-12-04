@@ -34,7 +34,7 @@ export default function InsightsPage() {
 
   return (
     <div className="page insights">
-      <PageHeader title="Insights" description="Ask about patterns across your calls. Counts come straight from the database; the AI only groups findings into themes and names them." />
+      <PageHeader title="Themes" description="Ask about patterns across your calls. Counts come straight from the database; the AI only groups findings into themes and names them." />
 
       <section className="card ask-card">
         <form className="ask-form" onSubmit={(e) => { e.preventDefault(); if (question.trim()) ask.mutate({ question, window, ...filters }); }}>

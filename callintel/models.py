@@ -110,6 +110,10 @@ class Call(Base):
     agent_ref: Mapped[str | None] = mapped_column(String(200))
     team_ref: Mapped[str | None] = mapped_column(String(200))
     direction: Mapped[str | None] = mapped_column(String(20))  # inbound | outbound
+    # Who the customer is (account or phone number from the phone system). Links repeat calls into a case.
+    customer_ref: Mapped[str | None] = mapped_column(String(200), index=True)
+    case_id: Mapped[int | None] = mapped_column(ForeignKey("cases.id", name="fk_calls_case", ondelete="SET NULL"),
+                                                index=True)
     # Kept even when a retention policy would otherwise purge it (an open complaint, a legal request).
     legal_hold: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # Job whose transcript is shown (latest completed). Latest attempt is found via jobs.
@@ -380,6 +384,8 @@ class CoachingTask(Base):
     created_by: Mapped[str | None] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     done_at: Mapped[datetime | None]
+    session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("coaching_sessions.id", name="fk_coaching_session", ondelete="SET NULL"), index=True)
 
 
 class CallReview(Base):
@@ -471,3 +477,112 @@ class AuditEvent(Base):
     target: Mapped[str | None] = mapped_column(String(200))
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     ip: Mapped[str | None] = mapped_column(String(64))
+
+
+# --- Agent feedback loop, moments, coaching sessions, cases -----------------------------------------
+
+DISPUTE_STATUSES = ("open", "upheld", "rejected")
+
+
+class QADispute(Base):
+    """An agent (or reviewer) disagreeing with one scored criterion. A manager upholds or rejects it."""
+    __tablename__ = "qa_disputes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    call_id: Mapped[int] = mapped_column(ForeignKey("calls.id", name="fk_disputes_call", ondelete="CASCADE"), index=True)
+    criterion_evaluation_id: Mapped[int] = mapped_column(
+        ForeignKey("criterion_evaluations.id", name="fk_disputes_item", ondelete="CASCADE"), index=True)
+    agent_ref: Mapped[str | None] = mapped_column(String(200), index=True)
+    raised_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", name="fk_disputes_user", ondelete="SET NULL"))
+    raised_by: Mapped[str | None] = mapped_column(String(80))
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(12), default="open", index=True)  # open | upheld | rejected
+    resolution_note: Mapped[str | None] = mapped_column(Text)
+    resolved_by: Mapped[str | None] = mapped_column(String(80))
+    resolved_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class EvaluationAck(Base):
+    """An agent confirming they have read a QA evaluation of their call."""
+    __tablename__ = "evaluation_acks"
+    __table_args__ = (UniqueConstraint("evaluation_id", "user_id", name="uq_ack_eval_user"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    evaluation_id: Mapped[int] = mapped_column(
+        ForeignKey("call_evaluations.id", name="fk_acks_eval", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", name="fk_acks_user", ondelete="SET NULL"))
+    username: Mapped[str | None] = mapped_column(String(80))
+    comment: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Moment(Base):
+    """A manager-defined thing to spot in calls ("mentions a competitor", "recording disclosure")."""
+    __tablename__ = "moments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str | None] = mapped_column(Text)
+    phrases: Mapped[list[str]] = mapped_column(JSON, default=list)  # any of these, spelling-folded
+    speaker: Mapped[str] = mapped_column(String(12), default="any")  # any | agent | customer
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class CallMoment(Base):
+    """Where a moment was found in a call's current transcript."""
+    __tablename__ = "call_moments"
+    __table_args__ = (UniqueConstraint("moment_id", "call_id", name="uq_call_moment"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    moment_id: Mapped[int] = mapped_column(ForeignKey("moments.id", name="fk_cm_moment", ondelete="CASCADE"), index=True)
+    call_id: Mapped[int] = mapped_column(ForeignKey("calls.id", name="fk_cm_call", ondelete="CASCADE"), index=True)
+    evidence: Mapped[list[int]] = mapped_column(JSON, default=list)  # 0-based transcript line indexes
+    hits: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+SESSION_STATUSES = ("planned", "completed", "cancelled")
+
+
+class CoachingSession(Base):
+    """A one-to-one with an agent: the tasks and calls to go through, notes, and the agent's sign-off."""
+    __tablename__ = "coaching_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_ref: Mapped[str] = mapped_column(String(200), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    scheduled_for: Mapped[datetime | None]
+    status: Mapped[str] = mapped_column(String(12), default="planned", index=True)
+    notes: Mapped[str | None] = mapped_column(Text)
+    agent_ack_at: Mapped[datetime | None]
+    agent_comment: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    completed_at: Mapped[datetime | None]
+
+
+class CoachingSessionCall(Base):
+    """A call to listen to together in a session, optionally from a given moment."""
+    __tablename__ = "coaching_session_calls"
+    __table_args__ = (UniqueConstraint("session_id", "call_id", name="uq_session_call"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("coaching_sessions.id", name="fk_sc_session", ondelete="CASCADE"), index=True)
+    call_id: Mapped[int] = mapped_column(ForeignKey("calls.id", name="fk_sc_call", ondelete="CASCADE"), index=True)
+    start: Mapped[float | None] = mapped_column(Float)
+    note: Mapped[str | None] = mapped_column(Text)
+
+
+CASE_STATUSES = ("open", "closed")
+
+
+class Case(Base):
+    """One customer issue across several calls (a repeat contact). Built from the customer reference."""
+    __tablename__ = "cases"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_ref: Mapped[str | None] = mapped_column(String(200), index=True)
+    title: Mapped[str | None] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(10), default="open", index=True)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    last_call_at: Mapped[datetime | None]
+    closed_at: Mapped[datetime | None]
+    closed_by: Mapped[str | None] = mapped_column(String(80))

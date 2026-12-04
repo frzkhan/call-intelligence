@@ -19,6 +19,7 @@ from callintel.api import (
     insights_api,
     overview_api,
     qa,
+    quality_api,
     reports_api,
     review_api,
     search_api,
@@ -81,6 +82,7 @@ def create_app(start_worker: bool = False, start_scanner: bool = False, start_in
     app.include_router(agents_api.router, dependencies=signed_in)
     app.include_router(overview_api.router, dependencies=signed_in)
     app.include_router(review_api.router, dependencies=signed_in)
+    app.include_router(quality_api.router, dependencies=signed_in)
     app.include_router(reports_api.router, dependencies=signed_in)
     app.include_router(search_api.router, dependencies=signed_in)
     app.include_router(export_api.router, dependencies=signed_in)
@@ -101,6 +103,8 @@ def create_app(start_worker: bool = False, start_scanner: bool = False, start_in
             f = (dist / path).resolve()
             if path and f.is_file() and dist.resolve() in f.parents:
                 return FileResponse(f)
-            return FileResponse(dist / "index.html")
+            # The page shell must never be cached: it names the current asset bundle, and a stale copy
+            # keeps showing the old interface after an upgrade. Hashed files under /assets cache normally.
+            return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app

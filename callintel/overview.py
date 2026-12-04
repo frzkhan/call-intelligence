@@ -101,10 +101,14 @@ def summary(db: Session, user, window: str = "last_90") -> dict[str, Any]:
             teams[c.team_ref].append(c)
     team_rows = []
     for team, tc in teams.items():
-        vals = [p for p in (pct_for(c) for c in tc) if p is not None]
+        # Each team on the scorecard it is mostly scored with (sales and support teams use different ones).
+        used = Counter(sid for c in tc for sid, p in per_call.get(c.id, {}).items() if p is not None and sid in allowed)
+        sid = max(used, key=lambda s: used[s]) if used else None
+        vals = [p for c in tc if sid is not None and (p := per_call.get(c.id, {}).get(sid)) is not None]
         team_rows.append({"team": team, "calls": len(tc),
                           "agents": len({c.agent_ref for c in tc if c.agent_ref}),
-                          "avg_pct": _pct(sum(vals) / len(vals)) if vals else None})
+                          "avg_pct": _pct(sum(vals) / len(vals)) if vals else None,
+                          "scorecard": cards[sid][0] if sid is not None else None})
 
     def needs_review(c: Call) -> bool:
         fl = flags.get(c.id, [])
@@ -120,7 +124,11 @@ def summary(db: Session, user, window: str = "last_90") -> dict[str, Any]:
             "agent_ref": c.agent_ref, "team_ref": c.team_ref,
             "category": (r.get("call_category") or {}).get("value"),
             "sentiment": (r.get("sentiment") or {}).get("customer"),
-            "pct": _pct(pct_for(c)), "flags": len(flags.get(c.id, [])),
+            # The headline scorecard if the call has it, otherwise the call's own (e.g. a sales call).
+            "pct": _pct(pct_for(c) if pct_for(c) is not None
+                        else next((p for sid, p in per_call.get(c.id, {}).items() if p is not None and sid in allowed),
+                                  None)),
+            "flags": len(flags.get(c.id, [])),
             "needs_review": needs_review(c),
         })
 

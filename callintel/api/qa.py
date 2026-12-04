@@ -187,7 +187,12 @@ def evaluation_dict(db: Session, ev: CallEvaluation, segments: list[TranscriptSe
                           "at": iso(it.override_at)} if it.override_status else None),
             "status": status, "points": points,
         })
+    from callintel.api.quality_api import acks_for, disputes_by_item
+    disputes = disputes_by_item(db, [it["id"] for it in items])
+    for it in items:
+        it["disputes"] = disputes.get(it["id"], [])
     return {"id": ev.id, "job_id": ev.job_id, "scorecard_id": v.scorecard_id, "scorecard_name": v.name,
+            "acks": acks_for(db, ev.id),
             "version": v.version, "version_id": v.id, "model": ev.model, "created_at": iso(ev.created_at),
             "stale": current_basis is not None and current_basis != ev.basis,
             "ai_score": scorecards.score(ev.items, use_overrides=False), "score": scorecards.score(ev.items),

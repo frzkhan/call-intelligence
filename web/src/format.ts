@@ -65,3 +65,8 @@ export function voiceName(label: string): string {
   const m = /^SPEAKER_(\d+)$/.exec(label);
   return m ? `Speaker ${Number(m[1]) + 1}` : label;
 }
+
+/** Urdu script gets the Nastaliq face and taller lines; Latin text (English, Roman Urdu) stays in the UI font. */
+export function scriptLang(text: string | null | undefined): string | undefined {
+  return text && /[\u0600-\u06FF]/.test(text) ? "ur" : undefined;
+}

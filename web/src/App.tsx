@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AudioLines, ClipboardCheck, Gauge, LayoutDashboard, Lightbulb, Menu, PhoneCall, Search, Settings as SettingsIcon, ShieldAlert, UserRound, Users, X } from "lucide-react";
+import { AudioLines, ClipboardCheck, Gauge, GraduationCap, LayoutDashboard, Lightbulb, Menu, PhoneCall, Repeat, Search, Settings as SettingsIcon, ShieldAlert, Sparkles, UserRound, Users, X } from "lucide-react";
 import { api } from "./api";
 import { AuthGate, useAccess, UserMenu } from "./auth";
 import { useJobEvents } from "./events";
 import AgentsPage, { AgentDetailPage } from "./pages/Agents";
 import CallsPage from "./pages/Calls";
 import CallDetailPage from "./pages/CallDetail";
+import CasesPage, { CaseDetailPage } from "./pages/Cases";
+import CoachingPage, { CoachingSessionPage } from "./pages/Coaching";
+import MomentsPage from "./pages/Moments";
 import InsightsPage from "./pages/Insights";
 import OverviewPage from "./pages/Overview";
 import ReportsPage from "./pages/Reports";
@@ -29,30 +32,54 @@ function Shell() {
   const loc = useLocation();
   useEffect(() => setOpen(false), [loc.pathname]);
   const myReport = user.agent_name ? `/agents/${encodeURIComponent(user.agent_name)}` : "/";
+  // Only things waiting on this person get a number; nothing is shown when nothing is waiting.
+  const counts = useQuery({ queryKey: ["nav-counts"], queryFn: api.navCounts, refetchInterval: 60000 }).data ?? {};
 
   return (
     <div className={`shell ${open ? "nav-open" : ""}`}>
       <aside className="sidebar" aria-label="Main navigation">
         <div className="brand">
-          <span className="brand-mark" aria-hidden><AudioLines size={15} strokeWidth={2.4} /></span>
-          <span className="brand-name">Call Intelligence</span>
+          <span className="brand-mark" aria-hidden><AudioLines size={16} strokeWidth={2.4} /></span>
+          <span className="brand-text">
+            <span className="brand-name">Call Intelligence</span>
+            <span className="brand-org">Quality &amp; insights</span>
+          </span>
           <button className="icon-btn nav-close" onClick={() => setOpen(false)} aria-label="Close menu"><X size={18} /></button>
         </div>
-        <nav className="nav">
-          {manage && <NavLink to="/overview"><LayoutDashboard size={16} /> Overview</NavLink>}
+        <nav className="nav" aria-label="Workspace">
+          {manage && <NavLink to="/overview"><LayoutDashboard size={17} /> Overview</NavLink>}
           <NavLink to="/" end className={({ isActive }) => (isActive || loc.pathname.startsWith("/calls") ? "active" : "")}>
-            <PhoneCall size={16} /> {agent ? "My calls" : "Calls"}
+            <PhoneCall size={17} /> {agent ? "My calls" : "Calls"}
           </NavLink>
-          {agent && user.agent_name && <NavLink to={myReport}><UserRound size={16} /> My report</NavLink>}
-          {manage && <NavLink to="/review"><ShieldAlert size={16} /> Review</NavLink>}
-          {manage && <NavLink to="/agents"><Users size={16} /> Agents</NavLink>}
-          {manage && <NavLink to="/reports"><Gauge size={16} /> Reports</NavLink>}
-          {manage && <NavLink to="/insights"><Lightbulb size={16} /> Insights</NavLink>}
-          <NavLink to="/search"><Search size={16} /> Search</NavLink>
-          <NavLink to="/scorecards"><ClipboardCheck size={16} /> Scorecards</NavLink>
+          {agent && user.agent_name && <NavLink to={myReport}><UserRound size={17} /> My report</NavLink>}
+          {agent && <NavLink to="/coaching"><GraduationCap size={17} /> My coaching<Count n={counts.sessions} /></NavLink>}
+          {manage && <NavLink to="/review"><ShieldAlert size={17} /> Review queue<Count n={counts.disputes} /></NavLink>}
+          <NavLink to="/search"><Search size={17} /> Search</NavLink>
         </nav>
+        {manage && (
+          <nav className="nav" aria-label="Quality">
+            <span className="nav-label">Quality</span>
+            <NavLink to="/agents"><Users size={17} /> Agents</NavLink>
+            <NavLink to="/coaching"><GraduationCap size={17} /> Coaching</NavLink>
+            <NavLink to="/scorecards"><ClipboardCheck size={17} /> Scorecards</NavLink>
+          </nav>
+        )}
+        {manage && (
+          <nav className="nav" aria-label="Insights">
+            <span className="nav-label">Insights</span>
+            <NavLink to="/reports"><Gauge size={17} /> Reports</NavLink>
+            <NavLink to="/insights"><Lightbulb size={17} /> Themes</NavLink>
+            <NavLink to="/moments"><Sparkles size={17} /> Moments</NavLink>
+            <NavLink to="/cases"><Repeat size={17} /> Repeat contacts</NavLink>
+          </nav>
+        )}
+        {!manage && (
+          <nav className="nav" aria-label="Quality">
+            <NavLink to="/scorecards"><ClipboardCheck size={17} /> Scorecards</NavLink>
+          </nav>
+        )}
         <nav className="nav nav-bottom">
-          {admin && <NavLink to="/settings"><SettingsIcon size={16} /> Settings</NavLink>}
+          {admin && <NavLink to="/settings"><SettingsIcon size={17} /> Settings</NavLink>}
         </nav>
         <div className="sidebar-foot">
           <UserMenu />
@@ -84,9 +111,18 @@ function Shell() {
             <Route path="/settings" element={admin ? <Navigate to="/settings/sources" replace /> : <Navigate to="/" replace />} />
             <Route path="/settings/:tab" element={admin ? <SettingsPage /> : <Navigate to="/" replace />} />
             <Route path="/scorecards" element={<ScorecardsPage />} />
+            <Route path="/coaching" element={<CoachingPage />} />
+            <Route path="/coaching/:id" element={<CoachingSessionPage />} />
+            <Route path="/moments" element={manage ? <MomentsPage /> : <Navigate to="/" replace />} />
+            <Route path="/cases" element={manage ? <CasesPage /> : <Navigate to="/" replace />} />
+            <Route path="/cases/:id" element={manage ? <CaseDetailPage /> : <Navigate to="/" replace />} />
           </Routes>
         </main>
       </div>
     </div>
   );
+}
+
+function Count({ n }: { n?: number }) {
+  return n ? <span className="nav-count" aria-label={`${n} waiting`}>{n}</span> : null;
 }

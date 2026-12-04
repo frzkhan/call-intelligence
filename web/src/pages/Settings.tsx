@@ -324,10 +324,35 @@ function PoliciesSection() {
       <div className="card-head">
         <div>
           <h2>Policies</h2>
-          <p>How long recordings are kept, and the words the risk checks look for. These run on this computer against the stored transcript.</p>
+          <p>Who sees personal details, how long recordings are kept, how repeat contacts are grouped, and the words the risk checks look for.</p>
         </div>
       </div>
       <form className="card-body form-stack" onSubmit={(e) => { e.preventDefault(); save.mutate(p); }}>
+        <fieldset>
+          <legend>Privacy</legend>
+          <span className="hint">Phone numbers, account and card numbers, CNICs and emails in transcripts, summaries and scores. The recording itself is not altered.</span>
+          <div className="choice-list" role="radiogroup" aria-label="Hide personal details from">
+            {([
+              ["nobody", "Show to everyone", "Everyone who can open a call sees the full transcript."],
+              ["agents", "Hide from agents", "Agents see masked details on their own calls. Managers and admins see everything."],
+              ["everyone", "Hide from everyone", "Masked for all roles. Managers and admins can reveal a call; each reveal is recorded in the activity log."],
+            ] as const).map(([v, label, help]) => (
+              <label key={v} className={`choice ${p.privacy.mask_for === v ? "on" : ""}`}>
+                <input type="radio" name="mask_for" checked={p.privacy.mask_for === v} onChange={() => setP({ ...p, privacy: { mask_for: v } })} />
+                <span><strong>{label}</strong><span className="muted small">{help}</span></span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Repeat contacts</legend>
+          <div className="grid2">
+            <label>Group a customer's calls into one case when they call back within (days)
+              <input type="number" min={1} max={180} value={p.cases.repeat_window_days} onChange={(e) => setP({ ...p, cases: { repeat_window_days: Number(e.target.value) } })} />
+            </label>
+          </div>
+          <span className="hint">Only calls with a customer reference (account or phone number) are grouped. Changing this affects new calls.</span>
+        </fieldset>
         <fieldset>
           <legend>Retention</legend>
           <span className="hint">Leave blank to keep everything. Purges run hourly. Calls marked “keep for legal” are never deleted.</span>

@@ -13,7 +13,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from callintel import auth, config, jobs, scorecards
+from callintel import cases as cases_mod
 from callintel import models as m
+from callintel import moments as moments_mod
 from callintel.api.qa import latest_evaluations, qa_for_call
 from callintel.api.serialize import analysis_dict, call_summary, flag_dict, iso, job_dict, roles_state, segment_dict, speaker_dict
 from callintel.auth import AnyUser, Manager
@@ -25,6 +27,7 @@ from callintel.models import (
     Call,
     CallAnalysis,
     CallFlag,
+    CallMoment,
     CallNote,
     ProcessingJob,
     Scorecard,
@@ -36,6 +39,8 @@ from callintel.models import (
     utcnow,
 )
 from callintel.pipeline.analyze import basis_fingerprint
+from callintel.redact import mask_ref, masked_for, redact, redact_deep, viewer_masked
+from callintel.settings import get_policies
 
 router = APIRouter(prefix="/api")
 DB = Annotated[Session, Depends(get_db)]
@@ -119,6 +124,7 @@ def list_calls(db: DB, user: AnyUser, status: str | None = None, q: str | None =
                min_score: float | None = None, max_score: float | None = None,
                category: str | None = None, sentiment: str | None = None,
                flag: str | None = None, needs_review: bool = False, sort: str = "newest",
+               moment: int | None = None, customer: str | None = None,
                limit: int = 200, offset: int = 0):
     stmt = select(Call).options(selectinload(Call.jobs)).order_by(Call.imported_at.desc(), Call.id.desc())
     stmt = auth.scope_calls(stmt, user)
@@ -132,6 +138,10 @@ def list_calls(db: DB, user: AnyUser, status: str | None = None, q: str | None =
         stmt = stmt.where(Call.team_ref == team)
     if direction:
         stmt = stmt.where(Call.direction == direction)
+    if moment:
+        stmt = stmt.where(Call.id.in_(select(CallMoment.call_id).where(CallMoment.moment_id == moment)))
+    if customer:
+        stmt = stmt.where(Call.customer_ref == customer.strip())
     start, end = _parse_day(date_from), _parse_day(date_to, end=True)
     if start:
         stmt = stmt.where(Call.imported_at >= start)
@@ -196,7 +206,12 @@ def list_calls(db: DB, user: AnyUser, status: str | None = None, q: str | None =
     elif sort == "flags":
         rows.sort(key=lambda r: (-(r["flag_count"] or 0), r["id"]))
     total = len(rows)
-    return {"total": total, "items": rows[offset:offset + limit]}
+    page = rows[offset:offset + limit]
+    if viewer_masked(db, user):
+        for it in page:
+            it["intent"] = redact(it["intent"]) if it.get("intent") else it.get("intent")
+            it["customer_ref"] = mask_ref(it.get("customer_ref"))
+    return {"total": total, "items": page}
 
 
 @router.get("/calls/stats")
@@ -238,12 +253,13 @@ def upload_calls(
     request: Request,
     files: Annotated[list[UploadFile], File(description="One or more recordings")],
     external_call_id: Annotated[str | None, Form()] = None,
+    customer_ref: Annotated[str | None, Form()] = None,
     agent_ref: Annotated[str | None, Form()] = None,
     team_ref: Annotated[str | None, Form()] = None,
     direction: Annotated[str | None, Form()] = None,
 ):
-    meta = {"external_call_id": external_call_id, "agent_ref": agent_ref, "team_ref": team_ref,
-            "direction": direction or None}
+    meta = {"external_call_id": external_call_id, "customer_ref": customer_ref, "agent_ref": agent_ref,
+            "team_ref": team_ref, "direction": direction or None}
     results = []
     for f in files:
         name = Path(f.filename or "recording").name
@@ -252,7 +268,8 @@ def upload_calls(
             with open(tmp, "wb") as out:
                 shutil.copyfileobj(f.file, out, length=1 << 20)
             res = ingest_file(db, tmp, name, import_method="upload",
-                              meta=meta if len(files) == 1 else {**meta, "external_call_id": None},
+                              meta=meta if len(files) == 1 else {**meta, "external_call_id": None,
+                                                                   "customer_ref": None},
                               move=True)
             results.append({"filename": name, "ok": True, "created": res.created, "call_id": res.call.id,
                             "message": res.message})
@@ -267,9 +284,18 @@ def upload_calls(
 
 @router.get("/calls/{call_id}")
 def get_call(call_id: int, db: DB, user: AnyUser, request: Request, job_id: int | None = None,
-             words: bool = False):
-    """Call with the transcript of its current job (or a specific job via ?job_id=)."""
+             words: bool = False, reveal: bool = False):
+    """Call with the transcript of its current job (or a specific job via ?job_id=).
+
+    Under the privacy policy, personal data in the transcript and analysis is masked for some roles.
+    Managers and admins may ask for the unmasked text (?reveal=true); that is logged."""
     call = _visible_call(db, call_id, user, request)
+    mask = masked_for(user.role, get_policies(db).privacy.mask_for)
+    if reveal and mask:
+        if user.role == "agent":
+            raise HTTPException(403, "Ask a manager to see personal data in this call.")
+        auth.record(db, request, "transcript_revealed", target=f"call:{call.id}")
+        mask = False
     auth.record(db, request, "call_viewed", target=f"call:{call.id}")
     db.commit()
     jid = job_id or call.current_job_id
@@ -298,7 +324,7 @@ def get_call(call_id: int, db: DB, user: AnyUser, request: Request, job_id: int 
     flags = db.scalars(select(CallFlag).where(CallFlag.call_id == call.id).order_by(CallFlag.id)).all()
     notes = db.scalars(select(CallNote).where(CallNote.call_id == call.id).order_by(CallNote.id)).all()
     full_cfg = user.role != "agent"
-    return {
+    out = {
         **call_summary(call, list(speakers) if jid == call.current_job_id else None, analysis),
         "legal_hold": call.legal_hold,
         "transcript_job_id": jid,
@@ -313,7 +339,31 @@ def get_call(call_id: int, db: DB, user: AnyUser, request: Request, job_id: int 
         "flags": [flag_dict(f) for f in flags],
         "notes": [{"id": n.id, "text": n.text, "username": n.username, "created_at": iso(n.created_at)}
                   for n in notes],
+        "moments": moments_mod.for_call(db, call.id),
+        "case": cases_mod.summary(db, call),
+        "masked": mask,
+        "can_reveal": mask and user.role != "agent",
     }
+    if mask:
+        for seg in out["segments"]:
+            seg["text"] = redact(seg["text"])
+            if seg.get("words"):
+                seg["words"] = None  # word-level text would leak what the masked line hides
+        for sp in out["speakers"]:
+            if sp.get("sample"):
+                sp["sample"] = redact_deep(sp["sample"])
+        if out["analysis"]:
+            out["analysis"]["result"] = redact_deep(out["analysis"]["result"])
+        for q in out["qa"]:
+            for it in (q.get("evaluation") or {}).get("items", []):
+                it["quote"] = redact(it["quote"]) if it.get("quote") else it.get("quote")
+                it["ai"]["explanation"] = redact_deep(it["ai"].get("explanation"))
+        for f in out["flags"]:
+            f["explanation"] = redact(f["explanation"])
+        out["customer_ref"] = mask_ref(out.get("customer_ref"))
+        if out["case"]:
+            out["case"]["customer_ref"] = mask_ref(out["case"].get("customer_ref"))
+    return out
 
 
 @router.get("/calls/{call_id}/audio")
